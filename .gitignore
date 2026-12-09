@@ -1,0 +1,38 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+
+# Environment & local signing credentials
+.env
+.env.local
+.env.*.local
+*.p12
+*.pem
+*.key
+*.cer
+*.certSigningRequest
+*.mobileprovision
+
+# SwiftPM & Xcode build artifacts
+.build/
+.swiftpm/
+build/
+dist/
+DerivedData/
+Coda-Package*/
+*.xcarchive
+*.ipa
+*.app
+*.dSYM
+*.dSYM.zip
+xcuserdata/
+*.xcuserstate
+
+# Generated iOS CarPlay local overlay (created by `make configure-carplay`)
+Sources/iOS&iPadOS/Config/CarPlay.local.xcconfig
+Sources/iOS&iPadOS/Config/Generated/
+
+# Optional local version override (read by Scripts/build-app.sh)
+version.env
