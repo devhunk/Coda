@@ -482,7 +482,9 @@ struct PlaybackEngineSmokeTests {
 
     // (a) Local file deck: position advances, deckFinished on natural end.
     @Test func filePlaybackAdvancesAndFinishes() async throws {
-        guard await audioOutputAvailable.value else { return } // skipped: no audio device
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         let result = await withWatchdog("filePlayback", timeout: 35) { () -> (TimeInterval, Bool) in
             let engine = PlaybackEngine()
             let log = EventLog(engine)
@@ -510,7 +512,9 @@ struct PlaybackEngineSmokeTests {
 
     // (b) seek / pause / resume semantics on a file deck.
     @Test func seekPauseResume() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         struct Outcome { var seekPos = TimeInterval(-1); var pausedA = TimeInterval(-1)
                          var pausedB = TimeInterval(-1); var resumed = TimeInterval(-1) }
         let result = await withWatchdog("seekPauseResume", timeout: 25) { () -> Outcome in
@@ -559,7 +563,9 @@ struct PlaybackEngineSmokeTests {
     // pause itself is the pause, so the hole check starts at the first
     // sounding frame after each resume.
     @Test func resumeIsContinuousAndThePlayheadTracksTheOutput() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         final class Capture: @unchecked Sendable {
             private let lock = NSLock()
             private var values: [Float] = []
@@ -710,7 +716,9 @@ struct PlaybackEngineSmokeTests {
     // (c) Progressive streaming from a local HTTP server: position advances,
     // download completes, and the .part mirror matches the fixture bytes.
     @Test func streamingPlaybackAndPartFile() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         let fixtureData = try Data(contentsOf: Fixtures.streamShortADTS)
         let server = try TestHTTPServer(serving: fixtureData)
         defer { server.stop() }
@@ -750,7 +758,9 @@ struct PlaybackEngineSmokeTests {
     }
 
     @Test func bufferingFreezesTheSourceClockAndResumesAtTheSamePosition() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         let data = try Data(contentsOf: Fixtures.streamShortADTS)
         // About one second of compressed audio, then a real network underrun.
         let server = try TestHTTPServer(serving: data, pauseAfterBytes: data.count / 18, pauseDuration: 4)
@@ -811,7 +821,9 @@ struct PlaybackEngineSmokeTests {
     // reproduction: if decode work floods the engine queue, single calls here
     // stall for hundreds of ms.
     @Test func positionCallLatencyDuringStreaming() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         let fixtureData = try Data(contentsOf: Fixtures.streamADTS)
         let server = try TestHTTPServer(serving: fixtureData)
         defer { server.stop() }
@@ -864,7 +876,9 @@ struct PlaybackEngineSmokeTests {
     // URLSession task, so the transfer's completion callback can't be lost
     // no matter how fast the download outruns playback.
     @Test func streamBackpressureSwallowsCompletion() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         let fixtureData = try Data(contentsOf: Fixtures.streamADTS) // 21s > high water
         let server = try TestHTTPServer(serving: fixtureData)
         defer { server.stop() }
@@ -893,7 +907,9 @@ struct PlaybackEngineSmokeTests {
     // (e) Gapless transition A → B: midpoint + completed events, then B's
     // position advances.
     @Test func gaplessTransition() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         struct Outcome { var midpoint = false; var completed = false
                          var bPosEarly = TimeInterval(-1); var bPosLate = TimeInterval(-1) }
         let result = await withWatchdog("gapless", timeout: 30) { () -> Outcome in
@@ -933,7 +949,9 @@ struct PlaybackEngineSmokeTests {
     // BOTH decks fully neutral once everything has settled — decks are reused,
     // so a stuck high-pass or a wet delay would poison the next track.
     @Test func styledTransitionsRunAndResetDecks() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
 
         struct Case {
             let name: String
@@ -1034,7 +1052,9 @@ struct PlaybackEngineSmokeTests {
     // before styles existed — a beat-matched overlap with the single low-shelf
     // bass swap, no delay, no high-pass, and neutral decks afterwards.
     @Test func plainStyleIsUnchanged() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         struct Outcome {
             var completed = false
             var sawBassSwap = false
@@ -1096,7 +1116,9 @@ struct PlaybackEngineSmokeTests {
     // every fader path (play, the overlap ramp, the parked pose) is scaled by
     // exactly that factor with nothing else moving.
     @Test func loudnessTrimScalesTheFaderAndZeroDBChangesNothing() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         struct Outcome {
             var untrimmed: PlaybackEngine.DeckEffectSnapshot?
             var trimmed: PlaybackEngine.DeckEffectSnapshot?
@@ -1152,7 +1174,9 @@ struct PlaybackEngineSmokeTests {
     /// never replaced, so the incoming deck still lands exactly on its trim and
     /// the outgoing deck still ends parked silent.
     @Test func aTrimmedDeckStillEndsTheTransitionNeutral() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         let plan = TransitionPlan.beatMatched(BeatMatchedPlan(
             outPoint: 5.2, inPoint: 0, overlapBars: 2,
             outgoingRate: 0.99, incomingRate: 1.02,
@@ -1196,7 +1220,9 @@ struct PlaybackEngineSmokeTests {
     /// the whole overlap, then a slow glide back to unity that outlives the
     /// transition itself.
     @Test func theRideIsHeldAcrossTheOverlapAndThenGlidesBack() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         let planned = PlannedTransition(
             plan: .crossfade(duration: 2.0, outPoint: 5.2, inPoint: 0),
             style: .plain, rideDB: -4)
@@ -1273,7 +1299,9 @@ struct PlaybackEngineSmokeTests {
     /// A ride of 0 — every `.plain` hand-over, every AutoMix-off and iOS path —
     /// must leave the gain path exactly where it was before the ride existed.
     @Test func aZeroRideChangesNothing() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         let planned = PlannedTransition(
             plan: .crossfade(duration: 2.0, outPoint: 5.2, inPoint: 0), style: .plain)
         #expect(planned.rideDB == 0, "the memberwise default must be no ride")
@@ -1319,7 +1347,9 @@ struct PlaybackEngineSmokeTests {
     /// no ride, and a line per seam saying nothing happened would bury the ones
     /// that mean something.
     @Test func theRideReleaseIsJournalledAtBothEndsAndOnlyWhenItRuns() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         func runSeam(ride: Double, waitAfterComplete: TimeInterval) async -> [String] {
             // Capture around the watchdog, not inside it: a timed-out body
             // keeps running, and must not hold the tap open for later captures.
@@ -1381,7 +1411,9 @@ struct PlaybackEngineSmokeTests {
     /// just re-aimed. Every one of those moments is silent or muted, so the
     /// jump is inaudible — see `PlaybackEngine.settleRideLocked`.
     @Test func pauseAndSeekSettleTheRideImmediately() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         func runRide(interrupt: @escaping (PlaybackEngine) -> Void)
             async -> PlaybackEngine.DeckEffectSnapshot? {
             await withWatchdog("rideSettle", timeout: 45) {
@@ -1429,7 +1461,9 @@ struct PlaybackEngineSmokeTests {
     // (h) Cancelling mid-overlap (seek / skip / disarm) must also leave both
     // decks neutral — the reset invariant, on the interrupted path.
     @Test func cancelDuringStyledOverlapResetsDecks() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         let planned = PlannedTransition(
             plan: .crossfade(duration: 3.0, outPoint: 5.2, inPoint: 0),
             style: TransitionStyle(outroEffect: .echoOut, stagedEQ: true))
@@ -1474,7 +1508,9 @@ struct PlaybackEngineSmokeTests {
     // in the signal: "the fade reached silence, then the volume jumped back
     // and the old track played on for a moment".
     @Test func outgoingDeckStaysSilentAfterTransition() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
 
         struct Sample { var t: TimeInterval; var peak: Float }
         final class Recorder: @unchecked Sendable {
@@ -1597,7 +1633,9 @@ struct PlaybackEngineSmokeTests {
     // `.gapless` when there is not — so the rest of the song still plays and
     // the queue still moves.
     @Test func seekIntoTransitionWindowFallsBackInsteadOfFiring() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
 
         struct Case {
             let name: String
@@ -1703,7 +1741,9 @@ struct PlaybackEngineSmokeTests {
     // from the loud half into the silent half — so ANY level after the seek is
     // audio from the old position.
     @Test func seekDoesNotLeakTheOldPosition() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
 
         struct Sample { var t: TimeInterval; var peak: Float }
         final class Recorder: @unchecked Sendable {
@@ -1788,7 +1828,9 @@ struct PlaybackEngineSmokeTests {
     //
     // Both source paths are run, because the same rebuild covers both.
     @Test func aConfigurationChangeResumesEveryDeckInsteadOfEndingIt() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         for (name, fixture) in [("converted", Fixtures.eightSecondCAF),
                                 ("stereo-file", Fixtures.eightSecondStereoCAF)] {
             let result = await withWatchdog("configChange-\(name)", timeout: 30) {
@@ -1837,7 +1879,9 @@ struct PlaybackEngineSmokeTests {
     // that). The incoming deck is the risky one, because `beginOverlapLocked`
     // primes it with the full three-band cut and only the ramps release it.
     @Test func liveDeckIsNeutralAfterEveryTransitionExit() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
 
         let stagedCrossfade = PlannedTransition(
             plan: .crossfade(duration: 2.5, outPoint: 5.2, inPoint: 0),
@@ -1960,7 +2004,9 @@ struct PlaybackEngineSmokeTests {
     /// the point is a signal the sampler cannot mistake for jitter, not a
     /// realistic seam.
     @Test func aTempoRampedTransitionGlidesInAndCompletes() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         struct Outcome {
             var beforeRamp: Float?
             var midRamp: Float?
@@ -2037,7 +2083,9 @@ struct PlaybackEngineSmokeTests {
     /// and the user's own playback is left detuned by a hand-over that never
     /// happened.
     @Test func seekingOrCancellingDuringTheTempoRampPutsTheRateBack() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         struct Outcome {
             var midRamp: Float?
             var afterSeek: Float?
@@ -2102,7 +2150,9 @@ struct PlaybackEngineSmokeTests {
     /// Each case interrupts the hand-over somewhere different and then asks the
     /// same question of whichever deck is left carrying the music.
     @Test func everyTeardownOrderHandsTheRateBack() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         enum Interruption: String {
             /// The undisturbed path: just wait the release out.
             case none
@@ -2211,7 +2261,9 @@ struct PlaybackEngineSmokeTests {
     /// master clips; the tempo ramp made that much worse by holding the
     /// outgoing deck bent at full fader for the whole glide.
     @Test func theHeadroomPadRidesInAheadOfTheBendAndLeavesWithIt() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         struct Outcome {
             var beforePad: Double?
             var padded: Double?
@@ -2299,7 +2351,9 @@ struct PlaybackEngineSmokeTests {
     /// *outgoing* deck in exactly the same position, and this pins it: the deck
     /// still playing the song must come back to unity.
     @Test func aDroppedPlanUnbendsTheDeckItWasAlreadyGliding() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         let plan = TransitionPlan.beatMatched(BeatMatchedPlan(
             outPoint: 5.2, inPoint: 0, overlapBars: 2,
             outgoingRate: 0.90, incomingRate: 1.05,
@@ -2355,7 +2409,9 @@ struct PlaybackEngineSmokeTests {
     /// source to write a fader for. That is a re-application, not a survival,
     /// and only a poll across the following seconds can see it.
     @Test func aChainOfSeamsLeavesEveryReusedDeckClean() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         /// The worst thing seen on one deck across one mid-track poll.
         ///
         /// The pad is judged by how much *deeper* it got, not by its absolute
@@ -2523,7 +2579,9 @@ struct PlaybackEngineSmokeTests {
     /// interrupted, and asks it by *polling*: a rate that reads 1.0 the instant
     /// after the interruption proves nothing if the next 50 ms tick re-bends it.
     @Test func theSettlingReleaseSurvivesEveryTeardown() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         enum Interruption: String, CaseIterable {
             /// The spent deck is restarted and runs out *inside* the release —
             /// the drained-early path, whose `else` branch is a bare

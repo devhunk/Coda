@@ -303,7 +303,9 @@ struct TransitionSegmentTests {
     // MARK: - Arming rules
 
     @Test func theEngineOnlyTakesASegmentForTheSeamItIsWaitingOn() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         let planned = plan(overlap: 2, outPoint: 6)
         let segment = try TransitionSegmentRenderer.render(request(planned),
                                                            provider: silentVocals)
@@ -341,7 +343,9 @@ struct TransitionSegmentTests {
     }
 
     @Test func cancellingTheTransitionDropsTheSegment() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         let planned = plan(overlap: 2, outPoint: 6)
         let segment = try TransitionSegmentRenderer.render(request(planned),
                                                            provider: silentVocals)
@@ -374,7 +378,9 @@ struct TransitionSegmentTests {
     // and that no two sources are ever at full level at once, which is what a
     // splice that failed to silence one side would look like.
     @Test func aSplicedHandOverIsContinuousAndNeverDoubled() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         let planned = plan(overlap: 2, outPoint: 4)
         let segment = try TransitionSegmentRenderer.render(request(planned),
                                                            provider: silentVocals)
@@ -483,7 +489,9 @@ struct TransitionSegmentTests {
     /// held to — by polling, because a stale glide target is re-applied by a
     /// later tick and never by the first one.
     @Test func theSegmentSplicePathKeepsBothDecksClean() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         enum Ending: String, CaseIterable {
             /// The splice runs to its own end and hands back normally.
             case completes
@@ -681,7 +689,9 @@ struct TransitionSegmentTests {
     /// splice from a plausible one — did it complete with both decks clean, and
     /// did the incoming deck come back at the position the segment handed it.
     @Test func aHiResIncomingDeckIsSplicedAndResumesWhereTheSegmentLeftIt() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         let planned = plan(overlap: 2, outPoint: 4)
         let segment = try TransitionSegmentRenderer.render(
             request(planned, incoming: SegmentFixtures.incomingHiRes),
@@ -768,7 +778,9 @@ struct TransitionSegmentTests {
     /// journal duly recorded renders that had finished half a minute early as
     /// seams that had moved. Each case below trips exactly one guard.
     @Test func aDeclinedSegmentSaysWhichRuleDeclinedIt() async throws {
-        guard await audioOutputAvailable.value else { return }
+        guard await audioOutputAvailable.value else {
+            try Test.cancel("no usable audio output clock on this machine")
+        }
         let planned = plan(overlap: 2, outPoint: 4)
         let segment = try TransitionSegmentRenderer.render(request(planned),
                                                            provider: silentVocals)
