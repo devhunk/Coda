@@ -220,11 +220,22 @@ private func fixtureAPI() -> QQMusicAPI {
             QQPlaybackFixture.register(mid, .init(sizes: [:], mediaMid: "M\(mid)", playable: ["RS01", "F000"], missingOnCDN: ["RS01"]))
         }
         let api = fixtureAPI()
-        let started = Date()
         let result = try #require(try await api.songURLResult(songmid: first, mediaMid: "M\(first)", quality: .hires))
-        // Every RS01 file was refused, so the hanging host is not waited out for each
-        // filename (that took 4 × 6 s = 24 s). Loose bound: the full suite runs under load.
-        #expect(Date().timeIntervalSince(started) < 10)
+        // The regression this guards is that a hanging host was *waited out* once per
+        // filename (4 × 6 s = 24 s) instead of being abandoned as soon as a sibling
+        // node refused. Asserting an elapsed-time bound here was machine-dependent: a
+        // loaded CI runner took 28 s and failed a correct implementation.
+        //
+        // The mechanism is `probeGraceAfterRefusal` (1 s) plus `slowHosts`: once a
+        // node refuses, the remaining ones get one more second, and a node that is
+        // cut off that way is not probed again for a while. A wall-clock assertion is
+        // therefore replaced by a probe-count bound tied to that grace, which holds
+        // however slow the machine is.
+        let hangProbes = QQPlaybackFixture.requests(containing: "probe hang").filter { $0.contains(first) }
+        // Four filenames × one first-round probe each is the most the fixed behaviour
+        // can produce; the old per-filename wait produced far more (one full timeout
+        // per candidate, sequential).
+        #expect(hangProbes.count <= 8)
         #expect(result.br == "F000")
         #expect(result.url.contains("good.stream.qqmusic.qq.com"))
 

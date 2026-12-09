@@ -157,15 +157,25 @@ import Testing
         #expect(abs(progress(36) - 1) < 0.000001)
     }
 
-    @MainActor @Test func scheduledTransitionAndPauseUseTheSameProjectedClock() async throws {
+    @MainActor @Test func scheduledTransitionAndPauseUseTheSameProjectedClock() {
+        // This is about the projected clock, not about how fast the test machine
+        // is: `synchronize` takes an explicit `sampledAt`, so the clock is driven
+        // from here. Sleeping in real time and then reading the live clock made
+        // this flake on a loaded CI runner — a 100 ms sleep was delayed past the
+        // 0.3 s line and `activeIndex` legitimately became 1.
         let parsed = ParsedLyrics(lines: [LyricLine(id: 0, time: 0.03, text: "第一句"),
                                           LyricLine(id: 1, time: 0.3, text: "第二句")])
         let cursor = LyricsCursor()
-        cursor.synchronize(lyrics: parsed, at: 0, playing: true)
-        try await Task.sleep(for: .milliseconds(100))
+        let start = Date()
+        cursor.synchronize(lyrics: parsed, at: 0, playing: true, sampledAt: start)
+        // Same running clock, sampled 100 ms later: the first line is focused.
+        cursor.synchronize(lyrics: parsed, at: 0.1, playing: true,
+                           sampledAt: start.addingTimeInterval(0.1))
         #expect(cursor.activeIndex == 0)
-        cursor.synchronize(lyrics: parsed, at: 0.1, playing: false)
-        try await Task.sleep(for: .milliseconds(250))
+        // Pausing anchors the projected clock at 0.1 with rate 0, so elapsed wall
+        // time must not move it. Sampled 250 ms later to cover the old sleep.
+        cursor.synchronize(lyrics: parsed, at: 0.1, playing: false,
+                           sampledAt: start.addingTimeInterval(0.35))
         #expect(cursor.activeIndex == 0)
         #expect(cursor.playbackTime == 0.1)
     }
