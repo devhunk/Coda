@@ -107,14 +107,14 @@ jobs:
         id: sparkle
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-          CODA_SPARKLE_PUBLIC_ED_KEY: ${{ vars.CODA_SPARKLE_PUBLIC_ED_KEY }}
+          COMUSIC_SPARKLE_PUBLIC_ED_KEY: ${{ vars.COMUSIC_SPARKLE_PUBLIC_ED_KEY }}
         run: |
-          if [ -n "$SPARKLE_PRIVATE_KEY" ] && [ -n "$CODA_SPARKLE_PUBLIC_ED_KEY" ]; then
+          if [ -n "$SPARKLE_PRIVATE_KEY" ] && [ -n "$COMUSIC_SPARKLE_PUBLIC_ED_KEY" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
-          elif [ -z "$SPARKLE_PRIVATE_KEY" ] && [ -z "$CODA_SPARKLE_PUBLIC_ED_KEY" ]; then
+          elif [ -z "$SPARKLE_PRIVATE_KEY" ] && [ -z "$COMUSIC_SPARKLE_PUBLIC_ED_KEY" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           else
-            echo "ERROR: SPARKLE_PRIVATE_KEY secret and CODA_SPARKLE_PUBLIC_ED_KEY variable must both be set or both empty." >&2
+            echo "ERROR: SPARKLE_PRIVATE_KEY secret and COMUSIC_SPARKLE_PUBLIC_ED_KEY variable must both be set or both empty." >&2
             exit 1
           fi
 
@@ -123,7 +123,7 @@ jobs:
           ARCHES: arm64 x86_64
           MARKETING_VERSION: ${{ needs.prepare.outputs.version }}
           BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
-          CODA_SPARKLE_PUBLIC_ED_KEY: ${{ vars.CODA_SPARKLE_PUBLIC_ED_KEY }}
+          COMUSIC_SPARKLE_PUBLIC_ED_KEY: ${{ vars.COMUSIC_SPARKLE_PUBLIC_ED_KEY }}
         run: bash Scripts/build-app.sh release
 
       - name: Sign and notarize macOS app
@@ -137,9 +137,9 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          KEYCHAIN_PATH="$RUNNER_TEMP/coda-signing.keychain-db"
+          KEYCHAIN_PATH="$RUNNER_TEMP/comusic-signing.keychain-db"
           KEYCHAIN_PASS="$(uuidgen)"
-          P12_PATH="$RUNNER_TEMP/coda-cert.p12"
+          P12_PATH="$RUNNER_TEMP/comusic-cert.p12"
           trap 'rm -f "$P12_PATH"; security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true' EXIT
 
           printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$P12_PATH"
@@ -150,7 +150,7 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
           security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
 
-          APP=".build/app/Coda.app"
+          APP=".build/app/Comusic.app"
           SPARKLE_FW="$APP/Contents/Frameworks/Sparkle.framework"
           if [ -d "$SPARKLE_FW" ]; then
             find "$SPARKLE_FW" -type f -perm +111 -print0 | while IFS= read -r -d '' bin; do
@@ -165,7 +165,7 @@ jobs:
           codesign --verify --deep --strict "$APP"
 
           mkdir -p dist
-          NOTARY_ZIP="$RUNNER_TEMP/Coda-notary.zip"
+          NOTARY_ZIP="$RUNNER_TEMP/Comusic-notary.zip"
           ditto -c -k --sequesterRsrc --keepParent "$APP" "$NOTARY_ZIP"
           xcrun notarytool submit "$NOTARY_ZIP" \
             --apple-id "$APPLE_ID" \
@@ -173,7 +173,7 @@ jobs:
             --password "$APPLE_APP_PASSWORD" \
             --wait
           xcrun stapler staple "$APP"
-          ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/Coda-${VERSION}-macOS.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/Comusic-${VERSION}-macOS.zip"
 
       - name: Package ad-hoc signed macOS app
         if: steps.signing.outputs.signed != 'true'
@@ -181,7 +181,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent ".build/app/Coda.app" "dist/Coda-${VERSION}-macOS.zip"
+          ditto -c -k --sequesterRsrc --keepParent ".build/app/Comusic.app" "dist/Comusic-${VERSION}-macOS.zip"
 
       - name: Generate Sparkle appcast
         if: steps.sparkle.outputs.enabled == 'true'
@@ -196,8 +196,8 @@ jobs:
           fi
           STAGE="$RUNNER_TEMP/sparkle-stage"
           rm -rf "$STAGE" && mkdir -p "$STAGE"
-          cp "dist/Coda-${VERSION}-macOS.zip" "$STAGE/"
-          bash Scripts/release-notes.sh "$VERSION" --html > "$STAGE/Coda-${VERSION}-macOS.html"
+          cp "dist/Comusic-${VERSION}-macOS.zip" "$STAGE/"
+          bash Scripts/release-notes.sh "$VERSION" --html > "$STAGE/Comusic-${VERSION}-macOS.html"
           printf '%s\n' "$SPARKLE_PRIVATE_KEY" | "$APPCAST_BIN" \
             --ed-key-file - \
             --download-url-prefix "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/" \
@@ -210,7 +210,7 @@ jobs:
         with:
           name: release-macos
           path: |
-            dist/Coda-*-macOS.zip
+            dist/Comusic-*-macOS.zip
             dist/appcast.xml
           retention-days: 30
           if-no-files-found: error
@@ -233,7 +233,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: build/DerivedData/SourcePackages
-          key: ${{ runner.os }}-xcode-spm-${{ hashFiles('Package.swift', 'ios/CodaIOS.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          key: ${{ runner.os }}-xcode-spm-${{ hashFiles('Package.swift', 'ios/ComusicIOS.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
           restore-keys: |
             ${{ runner.os }}-xcode-spm-
 
@@ -241,8 +241,8 @@ jobs:
         env:
           MARKETING_VERSION: ${{ needs.prepare.outputs.version }}
           BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
-          OUTPUT_IPA: dist/Coda-${{ needs.prepare.outputs.version }}-unsigned.ipa
-          ARCHIVE_PATH: build/Coda-unsigned.xcarchive
+          OUTPUT_IPA: dist/Comusic-${{ needs.prepare.outputs.version }}-unsigned.ipa
+          ARCHIVE_PATH: build/Comusic-unsigned.xcarchive
           DERIVED_DATA_PATH: build/DerivedData
         run: bash Scripts/build-ipa.sh Release
 
@@ -254,7 +254,7 @@ jobs:
           bash Scripts/release-notes.sh "$VERSION" > dist/release-notes.md
           bash Scripts/altstore-source.sh \
             "$VERSION" \
-            "dist/Coda-${VERSION}-unsigned.ipa" \
+            "dist/Comusic-${VERSION}-unsigned.ipa" \
             "dist/release-notes.md" > dist/altstore.json
 
       - name: Upload iOS release artifact
@@ -262,7 +262,7 @@ jobs:
         with:
           name: release-ios
           path: |
-            dist/Coda-*-unsigned.ipa
+            dist/Comusic-*-unsigned.ipa
             dist/altstore.json
           retention-days: 30
           if-no-files-found: error
@@ -303,15 +303,15 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           ASSETS=(
-            "dist/Coda-${VERSION}-macOS.zip"
-            "dist/Coda-${VERSION}-unsigned.ipa"
+            "dist/Comusic-${VERSION}-macOS.zip"
+            "dist/Comusic-${VERSION}-unsigned.ipa"
             "dist/altstore.json"
           )
           [ -f "dist/appcast.xml" ] && ASSETS+=("dist/appcast.xml")
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
-            gh release edit "$TAG" --title "Coda $TAG" --notes-file dist/body.md
+            gh release edit "$TAG" --title "Comusic $TAG" --notes-file dist/body.md
           else
-            gh release create "$TAG" "${ASSETS[@]}" --target "${{ github.sha }}" --title "Coda $TAG" --notes-file dist/body.md
+            gh release create "$TAG" "${ASSETS[@]}" --target "${{ github.sha }}" --title "Comusic $TAG" --notes-file dist/body.md
           fi

@@ -4,6 +4,10 @@
 <dict>
     <key>CADisableMinimumFrameDurationOnPhone</key>
     <true/>
+    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
+    <key>NSSupportsLiveActivities</key>
+    <true/>
     <!-- An empty UILaunchScreen opts the app into native full-screen rendering
          on every device. It MUST be declared explicitly here: the
          INFOPLIST_KEY_UILaunchScreen_Generation build setting produced a
@@ -17,9 +21,10 @@
     <key>UIBackgroundModes</key>
     <array>
         <string>audio</string>
+        <string>remote-notification</string>
     </array>
     <!-- Expose the app's Documents folder in the Files app (On My iPhone ▸
-         Coda) so a downloaded update IPA is findable and can be imported into
+         Comusic) so a downloaded update IPA is findable and can be imported into
          a signing tool. (#73, #50) -->
     <key>UIFileSharingEnabled</key>
     <true/>
@@ -33,10 +38,14 @@
     <!-- Custom keys cannot come from INFOPLIST_KEY_ build settings (Xcode only
          maps keys it knows), so they are declared here and expanded from
          Config/AppIdentity.xcconfig at build time. -->
-    <key>CodaReleaseRepository</key>
-    <string>$(CODA_REPOSITORY)</string>
-    <key>CodaDeveloperName</key>
-    <string>$(CODA_DEVELOPER_NAME)</string>
+    <key>ComusicReleaseRepository</key>
+    <string>$(COMUSIC_REPOSITORY)</string>
+    <key>ComusicDeveloperName</key>
+    <string>$(COMUSIC_DEVELOPER_NAME)</string>
+    <key>ComusicAppGroup</key>
+    <string>$(COMUSIC_APP_GROUP)</string>
+    <key>ComusicCloudContainerIdentifier</key>
+    <string>$(COMUSIC_ICLOUD_CONTAINER)</string>
     <!-- CarPlay is deliberately absent from this file. UISupportsCarPlay and the
          CPTemplateApplicationSceneSessionRoleApplication scene declaration are injected
          into a generated copy of this plist by `make configure-carplay`, because the

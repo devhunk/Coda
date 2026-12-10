@@ -1,0 +1,449 @@
+import Combine
+import ComusicMusicKit
+import Foundation
+import WatchConnectivity
+import WatchKit
+
+/// Watch-side `WCSessionDelegate` handling bidirectional RPC (`sendMessageData`),
+/// `applicationContext`, `userInfo`, and incoming offline file transfers (`didReceiveFile`).
+@MainActor
+public final class WatchCompanionClient: NSObject, ObservableObject {
+    public static let shared = WatchCompanionClient()
+
+    nonisolated private static let accountsContextKey = "watch_accounts_envelope"
+    nonisolated private static let configContextKey = "watch_config_envelope"
+    nonisolated private static let legacyEnvelopeKey = "watch_envelope_data"
+    nonisolated private static let allEnvelopeKeys = [accountsContextKey, configContextKey, legacyEnvelopeKey]
+    private static let activationTimeoutSeconds: TimeInterval = 6
+
+    public enum CompanionError: LocalizedError, Equatable {
+        case unsupported
+        case notActivated
+        case activationTimedOut
+        case unreachable
+        case invalidReply
+        case emptyIPhoneAccounts
+        case transport(String)
+
+        public var errorDescription: String? {
+            switch self {
+            case .unsupported: return "当前设备不支持与 iPhone 通信。"
+            case .notActivated: return "正在连接 iPhone，请稍后重试。"
+            case .activationTimedOut: return "手表通信初始化超时，请重启手表应用后重试。"
+            case .unreachable: return "请确保 iPhone 在附近并已打开 Comusic。"
+            case .invalidReply: return "收到无效的 iPhone 响应数据。"
+            case .emptyIPhoneAccounts: return "iPhone 端暂无已登录账号，请先在 iPhone 登录。"
+            case .transport(let message): return message
+            }
+        }
+    }
+
+    @Published public private(set) var isActivated = false
+    @Published public private(set) var isReachable = false
+    @Published public private(set) var remotePlaybackState: WatchRemotePlaybackState?
+    @Published public private(set) var lastAccountSyncError: String?
+
+    public var onRemoteStateUpdate: (@MainActor (WatchRemotePlaybackState) -> Void)?
+
+    private let remoteStateSubject = PassthroughSubject<WatchRemotePlaybackState, Never>()
+    public var remoteStatePublisher: AnyPublisher<WatchRemotePlaybackState, Never> {
+        remoteStateSubject.eraseToAnyPublisher()
+    }
+
+    private var isActivationInFlight = false
+    private var activationStartedAt: Date?
+    private var activationTimeoutTask: Task<Void, Never>?
+    private var pendingBackgroundTasks: [WKWatchConnectivityRefreshBackgroundTask] = []
+    private var contentPendingObservation: NSKeyValueObservation?
+
+    private override init() {
+        super.init()
+    }
+
+    // MARK: - Lifecycle
+
+    public func activate() {
+        guard WCSession.isSupported() else { return }
+        let session = WCSession.default
+        session.delegate = self
+        if session.activationState == .activated {
+            completeActivationState(from: session, error: nil)
+            return
+        }
+        guard !isActivationInFlight else { return }
+        isActivationInFlight = true
+        activationStartedAt = Date()
+        session.activate()
+        scheduleActivationTimeout()
+    }
+
+    public func refreshSessionState() {
+        guard WCSession.isSupported() else { return }
+        let session = WCSession.default
+        session.delegate = self
+        if session.activationState == .activated {
+            completeActivationState(from: session, error: nil)
+        } else {
+            activate()
+        }
+    }
+
+    public func handleBackgroundTask(_ task: WKWatchConnectivityRefreshBackgroundTask) {
+        pendingBackgroundTasks.append(task)
+        activate()
+        let session = WCSession.default
+        if contentPendingObservation == nil {
+            contentPendingObservation = session.observe(\.hasContentPending, options: [.initial, .new]) { [weak self] observed, _ in
+                let pending = observed.hasContentPending
+                Task { @MainActor [weak self] in
+                    if !pending {
+                        self?.completePendingBackgroundTasks()
+                    }
+                }
+            }
+        }
+        // Safety deadline so watchOS never kills the process for holding a background task too long.
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            self?.completePendingBackgroundTasks()
+        }
+    }
+
+    private func scheduleActivationTimeout() {
+        activationTimeoutTask?.cancel()
+        activationTimeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.activationTimeoutSeconds))
+            guard !Task.isCancelled, let self else { return }
+            guard WCSession.default.activationState != .activated else { return }
+            self.isActivationInFlight = false
+            self.isActivated = false
+            if self.lastAccountSyncError == nil {
+                self.lastAccountSyncError = CompanionError.activationTimedOut.localizedDescription
+            }
+        }
+    }
+
+    private func completeActivationState(from session: WCSession, error: Error?) {
+        activationTimeoutTask?.cancel()
+        activationTimeoutTask = nil
+        isActivationInFlight = false
+        isActivated = session.activationState == .activated
+        isReachable = session.isReachable
+        if let error {
+            lastAccountSyncError = error.localizedDescription
+        } else if isActivated, lastAccountSyncError == CompanionError.activationTimedOut.localizedDescription
+                    || lastAccountSyncError == CompanionError.notActivated.localizedDescription {
+            lastAccountSyncError = nil
+        }
+        if isActivated {
+            _ = processContextIfPresent(session.receivedApplicationContext)
+        }
+        if !session.hasContentPending {
+            completePendingBackgroundTasks()
+        }
+    }
+
+    private func completePendingBackgroundTasks() {
+        guard !pendingBackgroundTasks.isEmpty else { return }
+        let tasks = pendingBackgroundTasks
+        pendingBackgroundTasks.removeAll()
+        contentPendingObservation?.invalidate()
+        contentPendingObservation = nil
+        for task in tasks {
+            task.setTaskCompletedWithSnapshot(false)
+        }
+    }
+
+    // MARK: - Outbound RPC to iPhone
+
+    @discardableResult
+    public func sendRemoteCommand(_ command: WatchRemoteCommand) async throws -> WatchRemotePlaybackState? {
+        let reply = try await sendEnvelope(.remoteCommand(command))
+        if case .remoteState(let state) = reply {
+            applyRemoteState(state)
+            return state
+        }
+        return nil
+    }
+
+    public func requestRemoteStateSnapshot() async throws -> WatchRemotePlaybackState? {
+        try await sendRemoteCommand(.requestStateSnapshot)
+    }
+
+    public func requestCustomUnblock(
+        for track: Track,
+        quality: AudioQuality = .standard
+    ) async throws -> WatchCustomUnblockResponse {
+        let request = WatchCustomUnblockRequest(track: track, quality: quality)
+        let reply = try await sendEnvelope(.customUnblockRequest(request))
+        guard case .customUnblockResponse(let response) = reply else {
+            throw CompanionError.invalidReply
+        }
+        return response
+    }
+
+    public func requestAccountSync() async {
+        guard WCSession.isSupported() else {
+            lastAccountSyncError = CompanionError.unsupported.localizedDescription
+            return
+        }
+        let session = WCSession.default
+        session.delegate = self
+
+        guard session.activationState == .activated else {
+            if let started = activationStartedAt,
+               Date().timeIntervalSince(started) >= Self.activationTimeoutSeconds {
+                lastAccountSyncError = CompanionError.activationTimedOut.localizedDescription
+            } else {
+                lastAccountSyncError = CompanionError.notActivated.localizedDescription
+            }
+            activate()
+            if await WatchAccountStore.shared.syncFromCloud() {
+                lastAccountSyncError = nil
+            }
+            return
+        }
+
+        isActivationInFlight = false
+        isActivated = true
+        isReachable = session.isReachable
+
+        if session.isReachable {
+            do {
+                let reply = try await sendEnvelope(.syncRequest)
+                switch reply {
+                case .accountBundle(let bundle):
+                    try WatchAccountStore.shared.applyAccountBundle(bundle)
+                    lastAccountSyncError = nil
+                case .accountTransfer(let transfer):
+                    try WatchAccountStore.shared.applyLegacyTransfer(transfer)
+                    lastAccountSyncError = nil
+                case .ack(let ack) where !ack.saved && ack.accountCount == 0:
+                    lastAccountSyncError = CompanionError.emptyIPhoneAccounts.localizedDescription
+                case .remoteState(let state):
+                    applyRemoteState(state)
+                    if processContextIfPresent(session.receivedApplicationContext) {
+                        lastAccountSyncError = nil
+                    }
+                default:
+                    break
+                }
+                return
+            } catch {
+                if await fallbackAccountSync(from: session) {
+                    lastAccountSyncError = nil
+                } else {
+                    lastAccountSyncError = error.localizedDescription
+                }
+                return
+            }
+        }
+
+        // Even when iPhone is not actively reachable (common in Simulator or background),
+        // applicationContext may already hold the synced account bundle.
+        if await fallbackAccountSync(from: session) {
+            lastAccountSyncError = nil
+        } else {
+            lastAccountSyncError = CompanionError.unreachable.localizedDescription
+        }
+    }
+
+    private func fallbackAccountSync(from session: WCSession) async -> Bool {
+        if processContextIfPresent(session.receivedApplicationContext) {
+            return true
+        }
+        return await WatchAccountStore.shared.syncFromCloud()
+    }
+
+    private func sendEnvelope(_ envelope: WatchWireEnvelope) async throws -> WatchWireEnvelope {
+        guard WCSession.isSupported() else { throw CompanionError.unsupported }
+        let session = WCSession.default
+        guard session.activationState == .activated else {
+            activate()
+            throw CompanionError.notActivated
+        }
+        guard session.isReachable else {
+            throw CompanionError.unreachable
+        }
+        let payload = try envelope.encoded()
+        return try await withCheckedThrowingContinuation { continuation in
+            session.sendMessageData(payload) { replyData in
+                guard !replyData.isEmpty, let decoded = try? WatchWireEnvelope.decode(replyData) else {
+                    continuation.resume(throwing: CompanionError.invalidReply)
+                    return
+                }
+                continuation.resume(returning: decoded)
+            } errorHandler: { error in
+                continuation.resume(throwing: CompanionError.transport(error.localizedDescription))
+            }
+        }
+    }
+
+    // MARK: - Inbound Dispatch
+
+    private func handleIncomingData(_ data: Data, expectsLegacyReply: Bool = false) -> (reply: Data?, appliedAccounts: Bool) {
+        guard let envelope = try? WatchWireEnvelope.decode(data) else {
+            lastAccountSyncError = WatchAccountTransfer.TransferError.invalid.localizedDescription
+            let fail = WatchAccountTransferReply(accountCount: 0, saved: false)
+            return (try? JSONEncoder().encode(fail), false)
+        }
+
+        switch envelope {
+        case .accountBundle(let bundle):
+            do {
+                try WatchAccountStore.shared.applyAccountBundle(bundle)
+                lastAccountSyncError = nil
+                let ack = WatchAccountTransferReply(accountCount: bundle.accounts.count, saved: true)
+                return (try? WatchWireEnvelope.ack(ack).encoded(), !bundle.accounts.isEmpty)
+            } catch {
+                lastAccountSyncError = error.localizedDescription
+                let ack = WatchAccountTransferReply(accountCount: 0, saved: false)
+                return (try? WatchWireEnvelope.ack(ack).encoded(), false)
+            }
+
+        case .accountTransfer(let transfer):
+            do {
+                try WatchAccountStore.shared.applyLegacyTransfer(transfer)
+                lastAccountSyncError = nil
+                let reply = WatchAccountTransferReply(accountCount: transfer.accounts.count, saved: true)
+                let replyData = expectsLegacyReply
+                    ? (try? JSONEncoder().encode(reply))
+                    : (try? WatchWireEnvelope.ack(reply).encoded())
+                return (replyData, !transfer.accounts.isEmpty)
+            } catch {
+                lastAccountSyncError = error.localizedDescription
+                let reply = WatchAccountTransferReply(accountCount: 0, saved: false)
+                return (try? JSONEncoder().encode(reply), false)
+            }
+
+        case .remoteState(let state):
+            applyRemoteState(state)
+            return (nil, false)
+
+        case .offlineSyncConfig(let config):
+            Task {
+                await WatchOfflineManager.shared.applySyncConfig(config)
+            }
+            return (try? WatchWireEnvelope.ack(.init(accountCount: 0, saved: true)).encoded(), false)
+
+        case .remoteCommand, .offlineManifest, .customUnblockRequest, .customUnblockResponse, .syncRequest, .ack:
+            return (nil, false)
+        }
+    }
+
+    private func applyRemoteState(_ state: WatchRemotePlaybackState) {
+        remotePlaybackState = state
+        onRemoteStateUpdate?(state)
+        remoteStateSubject.send(state)
+    }
+
+    @discardableResult
+    private func processPayloads(_ payloads: [Data]) -> Bool {
+        var appliedAccounts = false
+        for data in payloads {
+            if handleIncomingData(data).appliedAccounts {
+                appliedAccounts = true
+            }
+        }
+        return appliedAccounts
+    }
+
+    @discardableResult
+    private func processContextIfPresent(_ context: [String: Any]) -> Bool {
+        let payloads = Self.allEnvelopeKeys.compactMap { context[$0] as? Data }
+        return processPayloads(payloads)
+    }
+
+    /// Synchronously copies a received `WCSessionFile` out of WatchConnectivity's ephemeral
+    /// inbox before `session(_:didReceive:)` returns and the system deletes the original file.
+    private nonisolated static func stageReceivedFile(_ file: WCSessionFile) -> URL? {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("comusic-watch-inbox", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let ext = file.fileURL.pathExtension.isEmpty ? "m4a" : file.fileURL.pathExtension
+            let staged = dir.appendingPathComponent("inbox-\(UUID().uuidString).\(ext)")
+            try FileManager.default.copyItem(at: file.fileURL, to: staged)
+            return staged
+        } catch {
+            return nil
+        }
+    }
+}
+
+// MARK: - WCSessionDelegate
+
+extension WatchCompanionClient: WCSessionDelegate {
+    nonisolated public func session(
+        _ session: WCSession,
+        activationDidCompleteWith activationState: WCSessionActivationState,
+        error: Error?
+    ) {
+        Task { @MainActor in
+            self.completeActivationState(from: session, error: error)
+        }
+    }
+
+    nonisolated public func sessionReachabilityDidChange(_ session: WCSession) {
+        let reachable = session.isReachable
+        Task { @MainActor in
+            self.isReachable = reachable
+            if reachable {
+                _ = try? await self.requestRemoteStateSnapshot()
+            }
+        }
+    }
+
+    nonisolated public func session(_ session: WCSession, didReceiveMessageData messageData: Data) {
+        Task { @MainActor in
+            _ = self.handleIncomingData(messageData)
+        }
+    }
+
+    nonisolated public func session(
+        _ session: WCSession,
+        didReceiveMessageData messageData: Data,
+        replyHandler: @escaping (Data) -> Void
+    ) {
+        let isLegacyTransfer = (try? WatchAccountTransfer.decode(messageData)) != nil
+        Task { @MainActor in
+            let reply = self.handleIncomingData(messageData, expectsLegacyReply: isLegacyTransfer).reply ?? Data()
+            replyHandler(reply)
+        }
+    }
+
+    nonisolated public func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+        let payloads = Self.allEnvelopeKeys.compactMap { applicationContext[$0] as? Data }
+        guard !payloads.isEmpty else { return }
+        let hasContentPending = session.hasContentPending
+        Task { @MainActor in
+            _ = self.processPayloads(payloads)
+            if !hasContentPending {
+                self.completePendingBackgroundTasks()
+            }
+        }
+    }
+
+    nonisolated public func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        let payloads = Self.allEnvelopeKeys.compactMap { userInfo[$0] as? Data }
+        guard !payloads.isEmpty else { return }
+        let hasContentPending = session.hasContentPending
+        Task { @MainActor in
+            _ = self.processPayloads(payloads)
+            if !hasContentPending {
+                self.completePendingBackgroundTasks()
+            }
+        }
+    }
+
+    nonisolated public func session(_ session: WCSession, didReceive file: WCSessionFile) {
+        guard let manifest = WatchOfflineTransferManifest.fromTransferMetadata(file.metadata),
+              let stagedURL = Self.stageReceivedFile(file) else {
+            return
+        }
+        Task { @MainActor in
+            defer { try? FileManager.default.removeItem(at: stagedURL) }
+            try? await WatchOfflineManager.shared.importTransferredFile(at: stagedURL, manifest: manifest)
+        }
+    }
+}

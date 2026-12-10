@@ -1,0 +1,14 @@
+#include "../../iOS&iPadOS/Config/Shared.xcconfig"
+
+PRODUCT_NAME = ComusicWatchWidgets
+PRODUCT_BUNDLE_IDENTIFIER = $(COMUSIC_BUNDLE_IDENTIFIER).watchkitapp.widgets
+INFOPLIST_KEY_CFBundleDisplayName = $(COMUSIC_APP_NAME)
+INFOPLIST_FILE = $(SRCROOT)/../Sources/WatchOSWidgets/Config/Info.plist
+CODE_SIGN_ENTITLEMENTS = $(SRCROOT)/../Sources/WatchOSWidgets/Config/ComusicWatchWidgets.entitlements
+IPHONEOS_DEPLOYMENT_TARGET =
+WATCHOS_DEPLOYMENT_TARGET = 10.0
+INFOPLIST_KEY_UISupportedInterfaceOrientations =
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad =
+TARGETED_DEVICE_FAMILY = 4
+SKIP_INSTALL = YES
+ENABLE_DEBUG_DYLIB[sdk=watchos*] = NO

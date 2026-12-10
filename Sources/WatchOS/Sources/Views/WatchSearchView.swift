@@ -1,0 +1,233 @@
+import ComusicMusicKit
+import SwiftUI
+
+struct WatchAggregatedSearchView: View {
+    @EnvironmentObject private var coordinator: WatchPlaybackCoordinator
+    @EnvironmentObject private var catalog: WatchMusicCatalogService
+    @EnvironmentObject private var offlineManager: WatchOfflineManager
+    @EnvironmentObject private var router: WatchNavigationRouter
+    @ObservedObject private var downloader = WatchOfflineDownloadCoordinator.shared
+
+    @State private var inputText = ""
+    @State private var submittedQuery = ""
+    @State private var searchNonce = 0
+    @State private var results: [Track] = []
+    @State private var hotKeywords: [String] = []
+    @State private var isSearching = false
+    @State private var errorMessage: String?
+    @State private var hapticTrigger = 0
+    @State private var boundaryHapticTrigger = 0
+
+    var body: some View {
+        List {
+            // Direct on-wrist TextField (supports watchOS dictation, Scribble, and keyboard)
+            Section {
+                TextField("听写或输入歌名、歌手", text: $inputText)
+                    .submitLabel(.search)
+                    .onSubmit {
+                        submitSearch(inputText)
+                    }
+                    .accessibilityLabel("搜索输入框")
+                    .accessibilityHint("轻点使用听写、涂鸦或键盘输入歌曲或歌手")
+
+                if !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button {
+                        submitSearch(inputText)
+                    } label: {
+                        Label("搜索「\(inputText.trimmingCharacters(in: .whitespacesAndNewlines))」", systemImage: "magnifyingglass")
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+
+            if !submittedQuery.isEmpty {
+                searchResultsSection
+            } else {
+                if !catalog.searchHistory.isEmpty {
+                    historyChipsSection
+                }
+                if !hotKeywords.isEmpty {
+                    hotKeywordsSection
+                }
+            }
+        }
+        .navigationTitle("聚合搜索")
+        .searchable(text: $inputText, prompt: "搜歌名或歌手")
+        .onSubmit(of: .search) {
+            submitSearch(inputText)
+        }
+        .onChange(of: inputText) { _, newValue in
+            if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !submittedQuery.isEmpty {
+                submittedQuery = ""
+                results = []
+                errorMessage = nil
+            }
+        }
+        .sensoryFeedback(.selection, trigger: hapticTrigger)
+        .sensoryFeedback(.impact(weight: .light), trigger: boundaryHapticTrigger)
+        .task {
+            hotKeywords = await catalog.fetchHotKeywords(limit: 8)
+        }
+        .task(id: "\(submittedQuery)|\(searchNonce)") {
+            await performSearch()
+        }
+    }
+
+    // MARK: - Search History Chips
+
+    private var historyChipsSection: some View {
+        Section {
+            WatchKeywordChipsGrid(keywords: Array(catalog.searchHistory.prefix(8)), tint: .orange) { keyword in
+                hapticTrigger += 1
+                inputText = keyword
+                submitSearch(keyword)
+            }
+            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+            .listRowBackground(Color.clear)
+
+            Button("清空历史记录", role: .destructive) {
+                hapticTrigger += 1
+                catalog.clearSearchHistory()
+            }
+            .font(.caption2)
+        } header: {
+            Text("搜索历史")
+        }
+    }
+
+    // MARK: - Hot Keyword Chips
+
+    private var hotKeywordsSection: some View {
+        Section("热门搜索") {
+            WatchKeywordChipsGrid(keywords: hotKeywords, tint: .teal) { keyword in
+                hapticTrigger += 1
+                inputText = keyword
+                submitSearch(keyword)
+            }
+            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+            .listRowBackground(Color.clear)
+        }
+    }
+
+    // MARK: - Aggregated Track Results
+
+    private var searchResultsSection: some View {
+        Section("搜索结果") {
+            if let warning = catalog.lastWarning, !isSearching {
+                Text(warning)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            if isSearching {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("正在聚合搜索")
+            } else if let errorMessage {
+                Text(errorMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("重试") {
+                    searchNonce += 1
+                }
+            } else if results.isEmpty {
+                Text("未找到与「\(submittedQuery)」相关的歌曲")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(Array(results.enumerated()), id: \.element.id) { index, track in
+                    Button {
+                        hapticTrigger += 1
+                        coordinator.play(results, startingAt: index, source: .none)
+                        router.openNowPlaying(subPage: .controls)
+                    } label: {
+                        WatchTrackRowView(
+                            track: track,
+                            isCurrent: coordinator.currentTrack?.id == track.id,
+                            showsProvider: true,
+                            isOffline: offlineManager.isOffline(track),
+                            downloadProgress: offlineManager.activeDownloads[track.id]
+                        )
+                    }
+                    .watchTrackOfflineActions(
+                        track: track,
+                        isOffline: offlineManager.isOffline(track),
+                        onDownload: { Task { await downloader.downloadTrack(track) } },
+                        onRemove: { Task { await offlineManager.removeTrack(trackID: track.id) } }
+                    )
+                    .onAppear {
+                        if index == 0 || index == results.count - 1 {
+                            boundaryHapticTrigger += 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Search Execution
+
+    private func submitSearch(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if submittedQuery == trimmed {
+            searchNonce += 1
+        } else {
+            submittedQuery = trimmed
+        }
+    }
+
+    private func performSearch() async {
+        let query = submittedQuery
+        guard !query.isEmpty else { return }
+
+        isSearching = true
+        errorMessage = nil
+        defer { isSearching = false }
+
+        do {
+            let tracks = try await catalog.search(query: query, limit: 30, offset: 0)
+            guard !Task.isCancelled else { return }
+            results = tracks
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - One-Tap Keyword Chip Grid (Wrist-Friendly)
+
+private struct WatchKeywordChipsGrid: View {
+    let keywords: [String]
+    let tint: Color
+    let onSelect: (String) -> Void
+
+    private let columns = [
+        GridItem(.adaptive(minimum: 64), spacing: 6)
+    ]
+
+    var body: some View {
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
+            ForEach(keywords, id: \.self) { keyword in
+                Button {
+                    onSelect(keyword)
+                } label: {
+                    Text(keyword)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .frame(maxWidth: .infinity)
+                        .background(tint.opacity(0.24), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("搜索关键词 \(keyword)")
+                .accessibilityHint("轻点立即搜索")
+            }
+        }
+    }
+}

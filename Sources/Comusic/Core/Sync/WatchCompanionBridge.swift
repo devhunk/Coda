@@ -1,0 +1,810 @@
+#if os(iOS)
+import Combine
+import ComusicMusicKit
+import Foundation
+import WatchConnectivity
+
+/// Tracks an in-flight or recently completed `WCSessionFileTransfer` of an offline track to Apple Watch.
+public struct WatchOfflineTransferStatus: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let trackID: Int
+    public let trackTitle: String
+    public let artist: String
+    public var progress: Double
+    public var isFinished: Bool
+    public var errorMessage: String?
+
+    public init(
+        id: String,
+        trackID: Int,
+        trackTitle: String,
+        artist: String,
+        progress: Double = 0,
+        isFinished: Bool = false,
+        errorMessage: String? = nil
+    ) {
+        self.id = id
+        self.trackID = trackID
+        self.trackTitle = trackTitle
+        self.artist = artist
+        self.progress = progress
+        self.isFinished = isFinished
+        self.errorMessage = errorMessage
+    }
+}
+
+/// iOS-side WatchConnectivity & CloudSync coordinator.
+///
+/// Responsibilities:
+/// - Pushes `WatchRemotePlaybackState` (<= 40-track capped window, < 60 KB) to Apple Watch on state changes.
+/// - Executes incoming `WatchRemoteCommand` actions on `PlayerService.shared` and `AccountStore.shared`.
+/// - Proxies `WatchCustomUnblockRequest` using iOS's JavaScriptCore `CustomUnblockSource` when Watch is reachable.
+/// - Syncs 5-platform accounts (stripping QQ `refresh_token`/`refresh_key`), `providerOrder`, and `qishuiSignerURL`.
+/// - Transfers offline audio + lyrics metadata to Watch via `WCSession.transferFile` with progress/cancel/retry.
+@MainActor
+public final class WatchCompanionBridge: NSObject, ObservableObject {
+    public static let shared = WatchCompanionBridge()
+
+    private static let configDefaultsKey = "comusic.watch.offlineSyncConfig.v1"
+    nonisolated private static let accountsContextKey = "watch_accounts_envelope"
+    nonisolated private static let configContextKey = "watch_config_envelope"
+    nonisolated private static let legacyEnvelopeKey = "watch_envelope_data"
+
+    @Published public private(set) var isSupported = WCSession.isSupported()
+    @Published public private(set) var activationState: WCSessionActivationState = .notActivated
+    @Published public private(set) var isPaired = false
+    @Published public private(set) var isWatchAppInstalled = false
+    @Published public private(set) var isReachable = false
+    @Published public private(set) var syncConfig: WatchOfflineSyncConfig
+    @Published public private(set) var transfers: [WatchOfflineTransferStatus] = []
+    @Published public private(set) var isPushingOfflineTracks = false
+    @Published public private(set) var lastAccountSyncDate: Date?
+    @Published public private(set) var lastSyncError: String?
+
+    private var playerSubscriptions: Set<AnyCancellable> = []
+    private var lastStatePushDate: Date = .distantPast
+    private var activeFileTransfers: [String: WCSessionFileTransfer] = [:]
+    private var progressObservations: [String: NSKeyValueObservation] = [:]
+    private var failedTrackBacklog: [(track: Track, playlistID: Int?, playlistName: String?)] = []
+    private var offlinePushTask: Task<Void, Never>?
+    private var isObservingPlayer = false
+
+    private override init() {
+        if let data = UserDefaults.standard.data(forKey: Self.configDefaultsKey),
+           let decoded = try? JSONDecoder().decode(WatchOfflineSyncConfig.self, from: data) {
+            self.syncConfig = decoded
+        } else {
+            self.syncConfig = WatchOfflineSyncConfig()
+        }
+        super.init()
+    }
+
+    // MARK: - Lifecycle
+
+    public func activate() {
+        subscribeToPlayerIfNeeded()
+        guard WCSession.isSupported() else {
+            isSupported = false
+            return
+        }
+        isSupported = true
+        let session = WCSession.default
+        session.delegate = self
+        if session.activationState != .activated {
+            session.activate()
+        } else {
+            refreshSessionFlags(session)
+        }
+        reconcileOutstandingTransfers(session)
+
+        Task {
+            if syncConfig.iCloudAutoSyncEnabled {
+                _ = await CloudSyncEngine.shared.checkAvailability()
+                if let remoteConfig = try? await CloudSyncEngine.shared.pullOfflineSyncConfig(),
+                   remoteConfig.updatedAt > syncConfig.updatedAt {
+                    saveLocalConfig(remoteConfig)
+                }
+            }
+        }
+    }
+
+    private func refreshSessionFlags(_ session: WCSession) {
+        activationState = session.activationState
+        isPaired = session.isPaired
+        isWatchAppInstalled = session.isWatchAppInstalled
+        isReachable = session.isReachable
+    }
+
+    // MARK: - Account Sync
+
+    /// Syncs all signed-in accounts (stripping QQ refresh tokens), platform order, and Qishui signer URL.
+    /// Pushes to iCloud (when enabled) and WatchConnectivity.
+    @discardableResult
+    public func syncAccountsToWatch(transfer explicitTransfer: WatchAccountTransfer? = nil) async throws -> Int {
+        let transfer = try explicitTransfer ?? MusicAccountManager.shared.watchAccountTransfer()
+        let bundle = WatchAccountCloudPayload(
+            accounts: transfer.accounts,
+            providerOrder: AggregateMode.shared.order,
+            qishuiSignerURL: transfer.qishuiSignerURL,
+            updatedAt: Date()
+        ).sanitizedForWatch()
+
+        // Mirror to iCloud Keychain + Private CloudKit when auto-sync is enabled.
+        if syncConfig.iCloudAutoSyncEnabled {
+            Task {
+                try? await CloudSyncEngine.shared.pushAccounts(bundle)
+            }
+        }
+
+        guard WCSession.isSupported() else { throw WatchAccountSender.SyncError.unavailable }
+        let session = WCSession.default
+        guard session.activationState == .activated else {
+            activate()
+            throw WatchAccountSender.SyncError.connecting
+        }
+        refreshSessionFlags(session)
+        guard session.isPaired, session.isWatchAppInstalled else {
+            throw WatchAccountSender.SyncError.unavailable
+        }
+
+        let envelopeData = try WatchWireEnvelope.accountBundle(bundle).encoded()
+        // Always update applicationContext under its own key so config edits never clobber unread accounts.
+        do {
+            try updateContext(envelopeData: envelopeData, forKey: Self.accountsContextKey, on: session)
+        } catch {
+            try? session.updateApplicationContext([
+                Self.accountsContextKey: envelopeData,
+                "updated_at": Date().timeIntervalSince1970,
+            ])
+        }
+
+        if session.isReachable {
+            do {
+                let count = try await sendAccountPayload(envelopeData, expectedCount: bundle.accounts.count, on: session)
+                lastAccountSyncDate = Date()
+                lastSyncError = nil
+                return count
+            } catch WatchAccountSender.SyncError.rejected {
+                // Retry once with legacy v1 WatchAccountTransfer format for older Watch builds.
+                if let legacyData = try? transfer.encoded() {
+                    let count = try await sendAccountPayload(legacyData, expectedCount: transfer.accounts.count, on: session)
+                    lastAccountSyncDate = Date()
+                    lastSyncError = nil
+                    return count
+                }
+                lastSyncError = WatchAccountSender.SyncError.rejected.localizedDescription
+                throw WatchAccountSender.SyncError.rejected
+            } catch {
+                // If reachability flickered mid-flight (common in Simulator), queue reliable userInfo delivery.
+                session.transferUserInfo([Self.accountsContextKey: envelopeData])
+                lastAccountSyncDate = Date()
+                lastSyncError = nil
+                return bundle.accounts.count
+            }
+        } else {
+            // Queue reliable background delivery via transferUserInfo when Watch is paired but not foregrounded.
+            session.transferUserInfo([Self.accountsContextKey: envelopeData])
+            lastAccountSyncDate = Date()
+            lastSyncError = nil
+            return bundle.accounts.count
+        }
+    }
+
+    private func sendAccountPayload(_ data: Data, expectedCount: Int, on session: WCSession) async throws -> Int {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int, Error>) in
+            session.sendMessageData(data) { reply in
+                if let envelope = try? WatchWireEnvelope.decode(reply),
+                   case .ack(let outcome) = envelope,
+                   outcome.saved, outcome.accountCount == expectedCount {
+                    continuation.resume(returning: outcome.accountCount)
+                    return
+                }
+                if let outcome = try? JSONDecoder().decode(WatchAccountTransferReply.self, from: reply),
+                   outcome.saved, outcome.accountCount == expectedCount {
+                    continuation.resume(returning: outcome.accountCount)
+                    return
+                }
+                continuation.resume(throwing: WatchAccountSender.SyncError.rejected)
+            } errorHandler: { _ in
+                continuation.resume(throwing: WatchAccountSender.SyncError.unreachable)
+            }
+        }
+    }
+
+    // MARK: - Sync Config & Pin List
+
+    public func updateSyncConfig(_ mutate: (inout WatchOfflineSyncConfig) -> Void) {
+        var next = syncConfig
+        mutate(&next)
+        next.updatedAt = Date()
+        saveLocalConfig(next)
+        Task { await pushSyncConfig(next) }
+    }
+
+    private func saveLocalConfig(_ config: WatchOfflineSyncConfig) {
+        syncConfig = config
+        if let data = try? JSONEncoder().encode(config) {
+            UserDefaults.standard.set(data, forKey: Self.configDefaultsKey)
+        }
+    }
+
+    public func pushSyncConfig(_ config: WatchOfflineSyncConfig) async {
+        if config.iCloudAutoSyncEnabled {
+            try? await CloudSyncEngine.shared.pushOfflineSyncConfig(config)
+            try? await CloudSyncEngine.shared.pushPinList(config.pinList)
+        }
+        guard WCSession.isSupported() else { return }
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
+        guard let data = try? WatchWireEnvelope.offlineSyncConfig(config).encoded() else { return }
+        try? updateContext(envelopeData: data, forKey: Self.configContextKey, on: session)
+        if session.isReachable {
+            session.sendMessageData(data, replyHandler: nil, errorHandler: nil)
+        }
+    }
+
+    // MARK: - Offline Audio Push (iPhone -> Watch via transferFile)
+
+    public func startOfflineSyncPush() {
+        offlinePushTask?.cancel()
+        offlinePushTask = Task { [weak self] in
+            await self?.runOfflineSyncPush()
+        }
+    }
+
+    public func cancelTransfer(id: String) {
+        if let transfer = activeFileTransfers[id] {
+            transfer.cancel()
+        }
+        progressObservations[id]?.invalidate()
+        progressObservations[id] = nil
+        activeFileTransfers[id] = nil
+        transfers.removeAll { $0.id == id }
+    }
+
+    public func cancelAllTransfers() {
+        offlinePushTask?.cancel()
+        for (_, transfer) in activeFileTransfers {
+            transfer.cancel()
+        }
+        for (_, obs) in progressObservations {
+            obs.invalidate()
+        }
+        progressObservations.removeAll()
+        activeFileTransfers.removeAll()
+        transfers.removeAll { !$0.isFinished }
+        isPushingOfflineTracks = false
+    }
+
+    public func retryFailedTransfers() {
+        let retryList = failedTrackBacklog
+        failedTrackBacklog.removeAll()
+        guard !retryList.isEmpty else { return }
+        offlinePushTask?.cancel()
+        offlinePushTask = Task { [weak self] in
+            await self?.transferTrackBatch(retryList)
+        }
+    }
+
+    private func runOfflineSyncPush() async {
+        guard WCSession.isSupported() else { return }
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else {
+            lastSyncError = WatchAccountSender.SyncError.unavailable.localizedDescription
+            return
+        }
+
+        isPushingOfflineTracks = true
+        lastSyncError = nil
+        defer { isPushingOfflineTracks = false }
+
+        var batch: [(track: Track, playlistID: Int?, playlistName: String?)] = []
+        var seenTrackIDs: Set<Int> = []
+
+        func appendUnique(_ tracks: [Track], playlistID: Int?, playlistName: String?) {
+            for track in tracks where seenTrackIDs.insert(track.id).inserted {
+                batch.append((track, playlistID, playlistName))
+            }
+        }
+
+        let pinList = syncConfig.pinList
+
+        // 1. Pinned playlists
+        for playlist in pinList.pinnedPlaylists {
+            guard !Task.isCancelled else { return }
+            if let tracks = try? await fetchTracks(for: playlist) {
+                appendUnique(tracks, playlistID: playlist.id, playlistName: playlist.name)
+            }
+        }
+
+        // 2. Liked songs playlist
+        if pinList.includeLiked, !Task.isCancelled {
+            if let likedPlaylist = AccountStore.shared.likedSongsPlaylist,
+               let detail = try? await NeteaseAPI.playlistDetail(id: likedPlaylist.id) {
+                appendUnique(detail.playlist.tracks, playlistID: likedPlaylist.id, playlistName: likedPlaylist.name)
+            }
+        }
+
+        // 3. Recent Top 30
+        if pinList.includeRecentTop30, !Task.isCancelled {
+            await LocalPlaybackHistory.shared.load()
+            let recent = Array(LocalPlaybackHistory.shared.tracks.prefix(30))
+            appendUnique(recent, playlistID: nil, playlistName: "最近播放")
+        }
+
+        await transferTrackBatch(batch)
+    }
+
+    private func fetchTracks(for playlist: WatchPinnedPlaylist) async throws -> [Track] {
+        if playlist.provider == .netease {
+            return try await NeteaseAPI.playlistDetail(id: playlist.id).playlist.tracks
+        }
+        return try await MusicProviderContext.scope(playlist.provider) {
+            try await NeteaseAPI.playlistDetail(id: playlist.id).playlist.tracks
+        }
+    }
+
+    private func transferTrackBatch(_ batch: [(track: Track, playlistID: Int?, playlistName: String?)]) async {
+        guard WCSession.isSupported() else { return }
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
+
+        isPushingOfflineTracks = true
+        defer { isPushingOfflineTracks = false }
+
+        let targetQuality = preferredWatchOfflineQuality()
+
+        for entry in batch {
+            guard !Task.isCancelled else { return }
+            do {
+                let (fileURL, format, duration) = try await prepareAudioFile(for: entry.track, quality: targetQuality)
+                let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+                guard size > 0 else {
+                    try? FileManager.default.removeItem(at: fileURL)
+                    continue
+                }
+                let lyrics = await fetchLyrics(for: entry.track)
+                let manifest = WatchOfflineTransferManifest(
+                    track: entry.track,
+                    provider: entry.track.provider,
+                    quality: targetQuality.rawValue,
+                    format: format,
+                    byteCount: size,
+                    duration: duration > 0 ? duration : max(entry.track.duration, 1),
+                    lyrics: lyrics,
+                    artworkURL: entry.track.album.picUrl,
+                    playlistID: entry.playlistID,
+                    playlistName: entry.playlistName,
+                    isPinned: true
+                )
+                let metadata = try manifest.toTransferMetadata()
+                let transfer = session.transferFile(fileURL, metadata: metadata)
+                registerFileTransfer(transfer, track: entry.track)
+            } catch {
+                failedTrackBacklog.append(entry)
+                let failedID = "failed-\(entry.track.id)-\(UUID().uuidString)"
+                transfers.append(WatchOfflineTransferStatus(
+                    id: failedID,
+                    trackID: entry.track.id,
+                    trackTitle: entry.track.name,
+                    artist: entry.track.artistNames,
+                    progress: 0,
+                    isFinished: true,
+                    errorMessage: error.localizedDescription
+                ))
+            }
+        }
+    }
+
+    private func preferredWatchOfflineQuality() -> AudioQuality {
+        switch syncConfig.qualityPolicy.offlineDownloadQuality {
+        case .standard, .higher, .exhigh:
+            return syncConfig.qualityPolicy.offlineDownloadQuality
+        default:
+            // Prefer cost-effective AAC/MP3 quality for Watch storage & Bluetooth transfer speed.
+            return .higher
+        }
+    }
+
+    private func fetchLyrics(for track: Track) async -> LyricResponse? {
+        PlatformMusicAPI.shared.restore(track)
+        let provider = track.provider
+        if provider == .netease {
+            return try? await MusicProviderContext.scope(.netease) {
+                try await NeteaseAPI.lyric(id: track.id)
+            }
+        }
+        return try? await MusicProviderContext.scope(provider) {
+            try await PlatformMusicAPI.shared.lyric(id: track.id)
+        }
+    }
+
+    private func prepareAudioFile(for track: Track, quality: AudioQuality) async throws -> (URL, OfflineAudioFormat, TimeInterval) {
+        PlatformMusicAPI.shared.restore(track)
+        let provider = track.provider
+        let officialData: SongURLData?
+        if provider == .netease {
+            officialData = try? await MusicProviderContext.scope(.netease) {
+                try await NeteaseAPI.preferredSongURL(
+                    id: track.id,
+                    quality: quality,
+                    alwaysHighest: false
+                )
+            }
+        } else {
+            officialData = try? await MusicProviderContext.scope(provider) {
+                try await PlatformMusicAPI.shared.songURLs(ids: [track.id], level: quality.rawValue).first
+            }
+        }
+
+        let officialURL = officialData?.freeTrialInfo == nil
+            ? officialData?.url.flatMap { track.playbackURL($0) }
+            : nil
+
+        let sourceURL: URL
+        if let officialURL {
+            sourceURL = officialURL
+        } else if let unblocked = await UnblockResolver.resolve(track, quality: quality, purpose: .playback).source?.url {
+            sourceURL = unblocked
+        } else {
+            let resolution = await PlaybackSourceResolver.resolve(track, purpose: .playback)
+            guard let fallbackURL = resolution.url else {
+                throw WatchAccountSender.SyncError.unavailable
+            }
+            sourceURL = fallbackURL
+        }
+
+        let stagingRoot = FileManager.default.temporaryDirectory.appendingPathComponent("comusic-watch-xfer", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+
+        if sourceURL.isFileURL {
+            let ext = sourceURL.pathExtension.lowercased()
+            let format = OfflineAudioFormat(rawValue: ext) ?? .m4a
+            let dest = stagingRoot.appendingPathComponent("\(track.id)-\(UUID().uuidString).\(format.rawValue)")
+            try FileManager.default.copyItem(at: sourceURL, to: dest)
+            return (dest, format, track.duration)
+        }
+
+        let (tempURL, response) = try await URLSession.shared.download(from: sourceURL)
+        let format = inferFormat(from: sourceURL, response: response)
+        let dest = stagingRoot.appendingPathComponent("\(track.id)-\(UUID().uuidString).\(format.rawValue)")
+        if FileManager.default.fileExists(atPath: dest.path) {
+            try? FileManager.default.removeItem(at: dest)
+        }
+        try FileManager.default.moveItem(at: tempURL, to: dest)
+        return (dest, format, track.duration)
+    }
+
+    private func inferFormat(from url: URL, response: URLResponse) -> OfflineAudioFormat {
+        let ext = url.pathExtension.lowercased()
+        if let format = OfflineAudioFormat(rawValue: ext) { return format }
+        if let mime = response.mimeType?.lowercased() {
+            if mime.contains("mp4") || mime.contains("m4a") || mime.contains("aac") { return .m4a }
+            if mime.contains("flac") { return .flac }
+        }
+        return .mp3
+    }
+
+    private func registerFileTransfer(_ transfer: WCSessionFileTransfer, track: Track) {
+        let transferID = transfer.file.fileURL.lastPathComponent
+        activeFileTransfers[transferID] = transfer
+        let status = WatchOfflineTransferStatus(
+            id: transferID,
+            trackID: track.id,
+            trackTitle: track.name,
+            artist: track.artistNames,
+            progress: transfer.progress.fractionCompleted,
+            isFinished: !transfer.isTransferring,
+            errorMessage: nil
+        )
+        transfers.removeAll { $0.id == transferID }
+        transfers.insert(status, at: 0)
+
+        let obs = transfer.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] progress, _ in
+            let fraction = progress.fractionCompleted
+            Task { @MainActor [weak self] in
+                guard let self, let index = self.transfers.firstIndex(where: { $0.id == transferID }) else { return }
+                self.transfers[index].progress = fraction
+            }
+        }
+        progressObservations[transferID] = obs
+    }
+
+    private func reconcileOutstandingTransfers(_ session: WCSession) {
+        for transfer in session.outstandingFileTransfers {
+            let id = transfer.file.fileURL.lastPathComponent
+            guard activeFileTransfers[id] == nil else { continue }
+            if let manifest = WatchOfflineTransferManifest.fromTransferMetadata(transfer.file.metadata) {
+                registerFileTransfer(transfer, track: manifest.track)
+            }
+        }
+    }
+
+    // MARK: - PlayerService Subscription & Remote State Push
+
+    private func subscribeToPlayerIfNeeded() {
+        guard !isObservingPlayer else { return }
+        isObservingPlayer = true
+        let player = PlayerService.shared
+
+        let structuralChanges = Publishers.MergeMany([
+            player.$currentTrack.map { _ in () }.eraseToAnyPublisher(),
+            player.$isPlaying.map { _ in () }.eraseToAnyPublisher(),
+            player.$isBuffering.map { _ in () }.eraseToAnyPublisher(),
+            player.$duration.map { _ in () }.eraseToAnyPublisher(),
+            player.$queue.map { _ in () }.eraseToAnyPublisher(),
+            player.$shuffledQueue.map { _ in () }.eraseToAnyPublisher(),
+            player.$currentIndex.map { _ in () }.eraseToAnyPublisher(),
+            player.$repeatMode.map { _ in () }.eraseToAnyPublisher(),
+            player.$shuffleEnabled.map { _ in () }.eraseToAnyPublisher(),
+            player.$volume.map { _ in () }.eraseToAnyPublisher(),
+            AccountStore.shared.$likedTrackIDs.map { _ in () }.eraseToAnyPublisher(),
+        ])
+
+        structuralChanges
+            .debounce(for: .milliseconds(120), scheduler: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.pushRemotePlaybackState(force: true)
+            }
+            .store(in: &playerSubscriptions)
+
+        player.clock.$progress
+            .throttle(for: .seconds(1), scheduler: RunLoop.main, latest: true)
+            .sink { [weak self] _ in
+                self?.pushRemotePlaybackState(force: false)
+            }
+            .store(in: &playerSubscriptions)
+    }
+
+    public func currentRemotePlaybackState() -> WatchRemotePlaybackState {
+        let player = PlayerService.shared
+        let activeQueue = player.shuffleEnabled && !player.shuffledQueue.isEmpty ? player.shuffledQueue : player.queue
+        let capped = WatchRemotePlaybackState.cappedWindow(queue: activeQueue, currentIndex: player.currentIndex)
+        let isFav = player.currentTrack.map { AccountStore.shared.isLiked($0.id) } ?? false
+        return WatchRemotePlaybackState(
+            currentTrack: player.currentTrack,
+            queue: capped.tracks,
+            currentIndex: capped.relativeIndex,
+            queueWindowOffset: capped.offset,
+            isPlaying: player.isPlaying,
+            isBuffering: player.isBuffering,
+            elapsed: player.progress,
+            duration: player.duration,
+            volume: player.volume,
+            isFavorite: isFav,
+            repeatMode: player.repeatMode,
+            isShuffled: player.shuffleEnabled,
+            updatedAt: Date()
+        ).fittingPayload()
+    }
+
+    public func pushRemotePlaybackState(force: Bool = false) {
+        guard WCSession.isSupported() else { return }
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
+        guard session.isReachable else { return }
+        let now = Date()
+        if !force, now.timeIntervalSince(lastStatePushDate) < 0.9 { return }
+        lastStatePushDate = now
+
+        let state = currentRemotePlaybackState()
+        guard let data = try? WatchWireEnvelope.remoteState(state).encoded() else { return }
+        session.sendMessageData(data, replyHandler: nil, errorHandler: nil)
+    }
+
+    // MARK: - Incoming Watch Envelope Handling
+
+    private func handleIncomingEnvelopeData(_ data: Data) async -> Data? {
+        guard let envelope = try? WatchWireEnvelope.decode(data) else { return nil }
+        switch envelope {
+        case .remoteCommand(let command):
+            await executeRemoteCommand(command)
+            let state = currentRemotePlaybackState()
+            return try? WatchWireEnvelope.remoteState(state).encoded()
+
+        case .customUnblockRequest(let request):
+            let response = await resolveCustomUnblock(request)
+            return try? WatchWireEnvelope.customUnblockResponse(response).encoded()
+
+        case .syncRequest:
+            if let transfer = try? MusicAccountManager.shared.watchAccountTransfer() {
+                let bundle = WatchAccountCloudPayload(
+                    accounts: transfer.accounts,
+                    providerOrder: AggregateMode.shared.order,
+                    qishuiSignerURL: transfer.qishuiSignerURL
+                ).sanitizedForWatch()
+                return try? WatchWireEnvelope.accountBundle(bundle).encoded()
+            }
+            return try? WatchWireEnvelope.ack(.init(accountCount: 0, saved: false)).encoded()
+
+        case .offlineSyncConfig(let incoming):
+            if incoming.updatedAt > syncConfig.updatedAt {
+                saveLocalConfig(incoming)
+            }
+            return try? WatchWireEnvelope.ack(.init(accountCount: 0, saved: true)).encoded()
+
+        case .accountTransfer, .accountBundle, .remoteState, .offlineManifest, .customUnblockResponse, .ack:
+            return nil
+        }
+    }
+
+    private func executeRemoteCommand(_ command: WatchRemoteCommand) async {
+        let player = PlayerService.shared
+        switch command {
+        case .play:
+            if !player.isPlaying { player.togglePlayPause() }
+        case .pause:
+            player.pause()
+        case .togglePlayPause:
+            player.togglePlayPause()
+        case .next:
+            player.next()
+        case .previous:
+            player.previous()
+        case .seek(let seconds):
+            player.seek(to: seconds)
+        case .setVolume(let volume):
+            player.volume = min(max(volume, 0), 1)
+        case .toggleFavorite(let trackID, let desired):
+            let currentlyLiked = AccountStore.shared.isLiked(trackID)
+            if currentlyLiked != desired {
+                await AccountStore.shared.toggleLike(trackID: trackID)
+            }
+        case .jumpToQueueIndex(let index):
+            let activeQueue = player.shuffleEnabled && !player.shuffledQueue.isEmpty ? player.shuffledQueue : player.queue
+            if activeQueue.indices.contains(index) {
+                player.jumpTo(activeQueue[index])
+            }
+        case .playTracks(let tracks, let startIndex):
+            guard !tracks.isEmpty else { return }
+            let startTrack = tracks.indices.contains(startIndex) ? tracks[startIndex] : tracks[0]
+            player.play(tracks: tracks, source: .none, startAt: startTrack)
+        case .setRepeatMode(let mode):
+            player.repeatMode = mode
+        case .setShuffle(let enabled):
+            if player.shuffleEnabled != enabled {
+                player.toggleShuffle()
+            }
+        case .requestStateSnapshot:
+            break
+        }
+    }
+
+    private func resolveCustomUnblock(_ request: WatchCustomUnblockRequest) async -> WatchCustomUnblockResponse {
+        #if canImport(JavaScriptCore)
+        let source = CustomUnblockSource()
+        guard await source.isAvailable() else {
+            return WatchCustomUnblockResponse(
+                requestID: request.requestID,
+                streamURL: nil,
+                errorMessage: "iPhone 未启用自定义音源。"
+            )
+        }
+        do {
+            let query = UnblockQuery(track: request.track)
+            if let stream = try await source.resolve(query, quality: request.quality) {
+                return WatchCustomUnblockResponse(
+                    requestID: request.requestID,
+                    streamURL: stream.url,
+                    quality: stream.quality,
+                    bitrate: stream.bitrate,
+                    sourceName: stream.title ?? AudioSourceID.custom.displayName,
+                    errorMessage: nil
+                )
+            }
+            return WatchCustomUnblockResponse(
+                requestID: request.requestID,
+                streamURL: nil,
+                errorMessage: "自定义音源未匹配到可播放地址。"
+            )
+        } catch {
+            return WatchCustomUnblockResponse(
+                requestID: request.requestID,
+                streamURL: nil,
+                errorMessage: error.localizedDescription
+            )
+        }
+        #else
+        return WatchCustomUnblockResponse(
+            requestID: request.requestID,
+            streamURL: nil,
+            errorMessage: "当前设备不支持自定义音源解析。"
+        )
+        #endif
+    }
+
+    private func updateContext(envelopeData: Data, forKey key: String, on session: WCSession) throws {
+        var context = session.applicationContext
+        context[key] = envelopeData
+        context["updated_at"] = Date().timeIntervalSince1970
+        try session.updateApplicationContext(context)
+    }
+}
+
+// MARK: - WCSessionDelegate
+
+extension WatchCompanionBridge: WCSessionDelegate {
+    nonisolated public func session(
+        _ session: WCSession,
+        activationDidCompleteWith activationState: WCSessionActivationState,
+        error: Error?
+    ) {
+        Task { @MainActor in
+            self.refreshSessionFlags(session)
+            if let error {
+                self.lastSyncError = error.localizedDescription
+            }
+            if activationState == .activated {
+                self.reconcileOutstandingTransfers(session)
+                self.pushRemotePlaybackState(force: true)
+            }
+        }
+    }
+
+    nonisolated public func sessionDidBecomeInactive(_ session: WCSession) {}
+
+    nonisolated public func sessionDidDeactivate(_ session: WCSession) {
+        session.activate()
+    }
+
+    nonisolated public func sessionWatchStateDidChange(_ session: WCSession) {
+        Task { @MainActor in
+            self.refreshSessionFlags(session)
+        }
+    }
+
+    nonisolated public func sessionReachabilityDidChange(_ session: WCSession) {
+        Task { @MainActor in
+            self.refreshSessionFlags(session)
+            if session.isReachable {
+                self.pushRemotePlaybackState(force: true)
+            }
+        }
+    }
+
+    nonisolated public func session(_ session: WCSession, didReceiveMessageData messageData: Data) {
+        Task { @MainActor in
+            _ = await self.handleIncomingEnvelopeData(messageData)
+        }
+    }
+
+    nonisolated public func session(
+        _ session: WCSession,
+        didReceiveMessageData messageData: Data,
+        replyHandler: @escaping (Data) -> Void
+    ) {
+        Task { @MainActor in
+            let reply = await self.handleIncomingEnvelopeData(messageData) ?? Data()
+            replyHandler(reply)
+        }
+    }
+
+    nonisolated public func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        let payloads = [Self.accountsContextKey, Self.configContextKey, Self.legacyEnvelopeKey]
+            .compactMap { userInfo[$0] as? Data }
+        guard !payloads.isEmpty else { return }
+        Task { @MainActor in
+            for data in payloads {
+                _ = await self.handleIncomingEnvelopeData(data)
+            }
+        }
+    }
+
+    nonisolated public func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
+        let id = fileTransfer.file.fileURL.lastPathComponent
+        let fileURL = fileTransfer.file.fileURL
+        let message = error?.localizedDescription
+        Task { @MainActor in
+            self.progressObservations[id]?.invalidate()
+            self.progressObservations[id] = nil
+            self.activeFileTransfers[id] = nil
+            try? FileManager.default.removeItem(at: fileURL)
+            if let index = self.transfers.firstIndex(where: { $0.id == id }) {
+                self.transfers[index].progress = error == nil ? 1.0 : self.transfers[index].progress
+                self.transfers[index].isFinished = true
+                self.transfers[index].errorMessage = message
+            }
+        }
+    }
+}
+#endif

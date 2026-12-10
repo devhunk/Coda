@@ -1,0 +1,3 @@
+#include "Watch.xcconfig"
+
+COMUSIC_APS_ENVIRONMENT = production

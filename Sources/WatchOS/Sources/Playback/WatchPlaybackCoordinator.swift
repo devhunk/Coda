@@ -1,0 +1,927 @@
+import Combine
+import ComusicMusicKit
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+import WatchKit
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
+
+/// Summary of iPhone's active playback for the gentle Now Playing banner on Apple Watch.
+struct WatchRemoteTrackSummary: Equatable, Sendable {
+    let trackID: Int
+    let title: String
+    let artist: String
+    let artworkURL: String?
+    let isPlaying: Bool
+    let elapsed: TimeInterval
+    let duration: TimeInterval
+}
+
+/// Dominant RGB color extracted from downsampled album artwork.
+struct WatchArtworkColor: Equatable, Sendable {
+    let red: Double
+    let green: Double
+    let blue: Double
+
+    init?(image: CGImage) {
+        let width = 5
+        var pixels = [UInt8](repeating: 0, count: width * width * 4)
+        let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(data: bytes.baseAddress, width: width, height: width,
+                                          bitsPerComponent: 8, bytesPerRow: width * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: width))
+            return true
+        }
+        guard drawn else { return nil }
+        var red = 0.0, green = 0.0, blue = 0.0, weight = 0.0
+        for index in stride(from: 0, to: pixels.count, by: 4) where pixels[index + 3] > 230 {
+            let r = Double(pixels[index]) / 255
+            let g = Double(pixels[index + 1]) / 255
+            let b = Double(pixels[index + 2]) / 255
+            let saturation = max(r, g, b) - min(r, g, b)
+            let emphasis = 0.15 + saturation
+            red += r * emphasis
+            green += g * emphasis
+            blue += b * emphasis
+            weight += emphasis
+        }
+        guard weight > 0 else { return nil }
+        self.red = red / weight
+        self.green = green / weight
+        self.blue = blue / weight
+    }
+}
+
+extension WatchArtworkColor {
+    /// RGB components in `0...1` matching `WatchNowPlayingSnapshot.artworkRGB`.
+    var rgbArray: [Double] { [red, green, blue] }
+
+    /// Downsamples cover image data to at most `maxPixelSize` (default `160px`)
+    /// for WidgetKit memory safety, encodes a compact JPEG, and extracts the
+    /// dominant artwork RGB color.
+    static func processArtworkData(
+        _ data: Data,
+        maxPixelSize: Int = 160,
+        jpegQuality: CGFloat = 0.78
+    ) -> (color: WatchArtworkColor?, image: CGImage?, jpegData: Data?) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+              ] as CFDictionary) else {
+            return (nil, nil, nil)
+        }
+
+        let color = WatchArtworkColor(image: thumbnail)
+        let jpeg = encodeJPEG(thumbnail, quality: jpegQuality)
+        return (color, thumbnail, jpeg)
+    }
+
+    private static func encodeJPEG(_ image: CGImage, quality: CGFloat) -> Data? {
+        let output = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            output,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+        ) else { return nil }
+        CGImageDestinationAddImage(
+            destination,
+            image,
+            [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
+        )
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return output as Data
+    }
+}
+
+/// Unified watchOS playback state machine owning:
+/// - Route switching (`.local` vs `.remoteIPhone`)
+/// - Gentle iPhone Now Playing banner (`isIPhoneActivelyPlaying` / `iPhoneRemoteTrackSummary`)
+/// - Seamless Handoff ("接力到手表" & "接力到 iPhone")
+/// - Dominant artwork color extraction & downsampled `<= 160px` JPEG
+/// - Atomic App Group snapshots (`watch-now-playing.json`, `watch-quick-play.json`, `watch-artwork-thumb.jpg`)
+/// - Coalesced `WidgetCenter` reloads (NEVER on 0.5s progress ticks!)
+/// - Cloud checkpoint save/restore via `CloudSyncEngine`
+/// - Synchronized word-by-word lyrics via `WatchLyricsController`
+@MainActor
+final class WatchPlaybackCoordinator: ObservableObject, WatchSystemRemoteCommandDelegate {
+    static let shared = WatchPlaybackCoordinator()
+
+    // MARK: - Sub-engines
+
+    let localPlayer: WatchLocalPlayer
+    let remotePlayer: WatchRemotePlayer
+    let lyricsController: WatchLyricsController
+    let catalog: WatchMusicCatalogService
+
+    // MARK: - Published Route & Banner State
+
+    @Published private(set) var route: WatchPlaybackRoute = .local
+    @Published var playbackMode: WatchPlaybackMode {
+        didSet {
+            defaults.set(playbackMode.rawValue, forKey: playbackModeKey)
+            applyPlaybackModePolicy()
+        }
+    }
+    @Published private(set) var isIPhoneReachable = false
+    @Published private(set) var isIPhoneActivelyPlaying = false
+    @Published private(set) var iPhoneRemoteTrackSummary: WatchRemoteTrackSummary?
+
+    // MARK: - Published Mirrored Playback State
+
+    @Published private(set) var queue: [Track] = []
+    @Published private(set) var currentIndex: Int?
+    @Published private(set) var currentTrack: Track?
+    @Published private(set) var elapsed: TimeInterval = 0
+    @Published private(set) var duration: TimeInterval = 0
+    @Published private(set) var wantsPlayback = false
+    @Published private(set) var isBuffering = false
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var repeatMode: RepeatMode = .off
+    @Published private(set) var isShuffleEnabled = false
+    @Published private(set) var isFavorite = false
+    @Published private(set) var isCurrentTrackOffline = false
+    @Published private(set) var remoteVolume: Float = 0.7
+    @Published private(set) var resolvedQuality: AudioQuality?
+    @Published private(set) var resolvedSourceName: String?
+
+    @Published private(set) var artworkColor: WatchArtworkColor?
+    @Published private(set) var artworkRGB: [Double]?
+    @Published private(set) var artworkImage: CGImage?
+    @Published private(set) var artworkThumbnailData: Data?
+
+    @Published private(set) var isHandingOff = false
+    @Published private(set) var handoffMessage: String?
+    @Published private(set) var restorableCheckpoint: WatchPlaybackCheckpoint?
+
+    var isPlaying: Bool { wantsPlayback }
+
+    var canAdvance: Bool {
+        route == .local ? localPlayer.canAdvance : remotePlayer.canAdvance
+    }
+
+    var canGoBack: Bool {
+        route == .local ? localPlayer.canGoBack : remotePlayer.canGoBack
+    }
+
+    var activeEngine: any WatchPlaybackEngine {
+        route == .local ? localPlayer : remotePlayer
+    }
+
+    /// Signature that gates `WidgetCenter` timeline reloads.
+    /// Deliberately excludes `elapsed` so 0.5s progress ticks NEVER burn the widget reload budget.
+    private struct WidgetSyncSignature: Equatable {
+        let trackID: Int?
+        let isPlaying: Bool
+        let isFavorite: Bool
+        let isOffline: Bool
+        let route: WatchPlaybackRoute
+        let artworkTrackID: Int?
+    }
+
+    private let defaults: UserDefaults
+    private let playbackModeKey = "watch.playback.mode.v1"
+    private let appGroupDirectoryOverride: URL?
+
+    private var cancellables: Set<AnyCancellable> = []
+    private var artworkTask: Task<Void, Never>?
+    private var favoriteTask: Task<Void, Never>?
+    private var widgetReloadTask: Task<Void, Never>?
+    private var checkpointTask: Task<Void, Never>?
+
+    private var loadedArtworkTrackID: Int?
+    private var lastLoadedTrackID: Int?
+    private var lastWidgetSignature: WidgetSyncSignature?
+    private var lastCheckpointSavedAt: Date = .distantPast
+    private var isActivated = false
+
+    init(
+        localPlayer: WatchLocalPlayer? = nil,
+        remotePlayer: WatchRemotePlayer? = nil,
+        lyricsController: WatchLyricsController? = nil,
+        catalog: WatchMusicCatalogService? = nil,
+        defaults: UserDefaults = .standard,
+        appGroupDirectory: URL? = nil
+    ) {
+        self.localPlayer = localPlayer ?? WatchLocalPlayer()
+        self.remotePlayer = remotePlayer ?? WatchRemotePlayer()
+        self.lyricsController = lyricsController ?? .shared
+        self.catalog = catalog ?? .shared
+        self.defaults = defaults
+        self.appGroupDirectoryOverride = appGroupDirectory
+
+        let savedMode = defaults.string(forKey: playbackModeKey)
+            .flatMap(WatchPlaybackMode.init(rawValue:))
+            ?? WatchOfflineManager.shared.config.playbackMode
+        self.playbackMode = savedMode
+
+        self.localPlayer.remoteCommandDelegate = self
+        self.lyricsController.offlineLyricsProvider = { trackID in
+            WatchOfflineManager.shared.offlineLyrics(for: trackID)
+        }
+
+        bindSubEngines()
+        syncMirroredState(forceWidgetCheck: false)
+    }
+
+    deinit {
+        artworkTask?.cancel()
+        favoriteTask?.cancel()
+        widgetReloadTask?.cancel()
+        checkpointTask?.cancel()
+    }
+
+    // MARK: - Lifecycle Activation
+
+    /// Activates companion sync, offline storage observations, quick-play snapshot,
+    /// and attempts cloud checkpoint hydration once on app startup.
+    func activate() {
+        guard !isActivated else { return }
+        isActivated = true
+        WatchAccountStore.shared.activate()
+        WatchCompanionClient.shared.activate()
+        refreshQuickPlaySnapshot()
+        Task { [weak self] in
+            await self?.restoreCloudCheckpointIfNeeded()
+        }
+    }
+
+    // MARK: - Unified Playback Controls
+
+    func play(_ tracks: [Track], startingAt index: Int = 0, source: PlaySource = .none) {
+        guard tracks.indices.contains(index) else { return }
+        switch route {
+        case .local:
+            localPlayer.play(tracks, startingAt: index, position: 0, autoplay: true, source: source)
+        case .remoteIPhone:
+            remotePlayer.play(tracks, startingAt: index)
+        }
+    }
+
+    func togglePlayback() {
+        activeEngine.togglePlayback()
+        scheduleCheckpointSave(immediate: false)
+    }
+
+    func resume() {
+        activeEngine.resume()
+    }
+
+    func pause() {
+        activeEngine.pause()
+        scheduleCheckpointSave(immediate: true)
+    }
+
+    func stop() {
+        activeEngine.stop()
+        clearWidgetNowPlaying()
+    }
+
+    func next() {
+        activeEngine.next()
+    }
+
+    func previous() {
+        activeEngine.previous()
+    }
+
+    func jump(to index: Int) {
+        activeEngine.jump(to: index)
+    }
+
+    func seek(to seconds: TimeInterval) {
+        activeEngine.seek(to: seconds)
+        lyricsController.update(playbackTime: seconds)
+        writeNowPlayingSnapshot()
+    }
+
+    func cycleRepeatMode() {
+        switch route {
+        case .local: localPlayer.cycleRepeatMode()
+        case .remoteIPhone: remotePlayer.cycleRepeatMode()
+        }
+    }
+
+    func setRepeatMode(_ mode: RepeatMode) {
+        switch route {
+        case .local: localPlayer.setRepeatMode(mode)
+        case .remoteIPhone: remotePlayer.setRepeatMode(mode)
+        }
+    }
+
+    func toggleShuffle() {
+        switch route {
+        case .local: localPlayer.toggleShuffle()
+        case .remoteIPhone: remotePlayer.toggleShuffle()
+        }
+    }
+
+    func setShuffle(_ enabled: Bool) {
+        switch route {
+        case .local: localPlayer.setShuffle(enabled)
+        case .remoteIPhone: remotePlayer.setShuffle(enabled)
+        }
+    }
+
+    func setRemoteVolume(_ volume: Float) {
+        remotePlayer.setVolume(volume)
+    }
+
+    func toggleFavorite() {
+        setFavorite(!isFavorite)
+    }
+
+    func setFavorite(_ desired: Bool) {
+        guard let track = currentTrack else { return }
+        if route == .remoteIPhone {
+            isFavorite = desired
+            remotePlayer.setFavorite(desired)
+            syncWidgetStateIfNeeded()
+            return
+        }
+
+        let previous = isFavorite
+        isFavorite = desired
+        syncWidgetStateIfNeeded()
+
+        favoriteTask?.cancel()
+        favoriteTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.catalog.setFavorite(track, desired: desired)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.currentTrack?.id == track.id else { return }
+                self.isFavorite = previous
+                self.errorMessage = error.localizedDescription
+                self.syncWidgetStateIfNeeded()
+            }
+        }
+    }
+
+    // MARK: - Quick Play Helpers (UI & App Intents)
+
+    func playDailyRecommendations() async {
+        do {
+            let tracks = try await catalog.fetchAggregatedDailyRecommendations()
+            guard !tracks.isEmpty else { return }
+            play(tracks, startingAt: 0, source: .daily)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func playPersonalFM() async {
+        do {
+            let tracks = try await catalog.fetchPersonalFM()
+            guard !tracks.isEmpty else { return }
+            play(tracks, startingAt: 0, source: .none)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func playOfflineLibrary(startingAt index: Int = 0) {
+        let tracks = WatchOfflineManager.shared.items.map(\.track)
+        guard !tracks.isEmpty else {
+            errorMessage = "手表上暂无离线歌曲"
+            return
+        }
+        let safeIndex = tracks.indices.contains(index) ? index : 0
+        if route != .local {
+            switchRoute(to: .local)
+        }
+        localPlayer.play(tracks, startingAt: safeIndex, position: 0, autoplay: true, source: .none)
+    }
+
+    // MARK: - Route Switching & Seamless Handoff
+
+    func switchRoute(to newRoute: WatchPlaybackRoute) {
+        guard route != newRoute else { return }
+        if newRoute == .remoteIPhone && !isIPhoneReachable && remotePlayer.currentTrack == nil {
+            remotePlayer.refreshState()
+        }
+        route = newRoute
+        localPlayer.managesNowPlayingInfo = (newRoute == .local)
+        if newRoute == .local {
+            localPlayer.refreshNowPlayingInfo()
+        } else {
+            remotePlayer.refreshState()
+        }
+        syncMirroredState(forceWidgetCheck: true)
+    }
+
+    /// "接力到手表": pulls iPhone's current queue + exact progress seamlessly into `WatchLocalPlayer`.
+    func handoffToWatch() async {
+        guard !isHandingOff else { return }
+        isHandingOff = true
+        handoffMessage = "正在接力到手表…"
+        defer {
+            isHandingOff = false
+            handoffMessage = nil
+        }
+
+        // 1. Fetch freshest state from iPhone (or fallback to cached remote state / cloud checkpoint).
+        let freshState = await remotePlayer.fetchFreshState() ?? remotePlayer.latestState
+
+        if let state = freshState, let track = state.currentTrack {
+            let tracks = state.queue.isEmpty ? [track] : state.queue
+            let index = tracks.indices.contains(state.currentIndex)
+                ? state.currentIndex
+                : (tracks.firstIndex(where: { $0.id == track.id }) ?? 0)
+            let exactProgress: TimeInterval
+            if state.isPlaying && !state.isBuffering {
+                let delta = max(0, min(Date().timeIntervalSince(state.updatedAt), 5.0))
+                exactProgress = state.duration > 0
+                    ? min(state.elapsed + delta, state.duration)
+                    : (state.elapsed + delta)
+            } else {
+                exactProgress = max(0, state.elapsed)
+            }
+
+            // Pause iPhone first (best effort) so audio does not double-play.
+            _ = try? await remotePlayer.sendAndAwait(.pause)
+
+            route = .local
+            localPlayer.managesNowPlayingInfo = true
+            localPlayer.setRepeatMode(state.repeatMode)
+            localPlayer.setShuffle(state.isShuffled)
+            localPlayer.play(tracks, startingAt: index, position: exactProgress, autoplay: true, source: .none)
+            syncMirroredState(forceWidgetCheck: true)
+            return
+        }
+
+        // Fallback: try cloud checkpoint if iPhone is currently unreachable.
+        if let checkpoint = try? await CloudSyncEngine.shared.pullPlaybackCheckpoint() {
+            applyRestoredCheckpoint(checkpoint, autoplay: true)
+            return
+        }
+
+        errorMessage = "未检测到 iPhone 播放进度，请确认两端已连接"
+    }
+
+    /// "接力到 iPhone": pushes Watch's current queue + exact progress to iPhone and switches to remote control.
+    func handoffToIPhone() async {
+        guard !isHandingOff else { return }
+        guard let track = localPlayer.currentTrack else {
+            errorMessage = "手表当前没有正在播放的歌曲"
+            return
+        }
+        guard WatchCompanionClient.shared.isReachable else {
+            await saveCloudCheckpoint()
+            errorMessage = "iPhone 暂不可达，已将进度同步至 iCloud"
+            return
+        }
+
+        isHandingOff = true
+        handoffMessage = "正在接力到 iPhone…"
+        defer {
+            isHandingOff = false
+            handoffMessage = nil
+        }
+
+        let watchQueue = localPlayer.queue.isEmpty ? [track] : localPlayer.queue
+        let watchIndex = localPlayer.currentIndex ?? (watchQueue.firstIndex(where: { $0.id == track.id }) ?? 0)
+        let exactProgress = localPlayer.elapsed
+        let currentRepeat = localPlayer.repeatMode
+        let currentShuffle = localPlayer.isShuffleEnabled
+
+        // Pause local Watch audio immediately.
+        localPlayer.pause()
+
+        let capped = WatchRemotePlaybackState.cappedWindow(queue: watchQueue, currentIndex: watchIndex)
+        guard capped.tracks.indices.contains(capped.relativeIndex) else { return }
+
+        do {
+            _ = try await remotePlayer.sendAndAwait(.setRepeatMode(currentRepeat))
+            _ = try await remotePlayer.sendAndAwait(.setShuffle(currentShuffle))
+            _ = try await remotePlayer.sendAndAwait(.playTracks(capped.tracks, startIndex: capped.relativeIndex))
+            if exactProgress > 1 {
+                _ = try await remotePlayer.sendAndAwait(.seek(exactProgress))
+            }
+            route = .remoteIPhone
+            localPlayer.managesNowPlayingInfo = false
+            syncMirroredState(forceWidgetCheck: true)
+            await saveCloudCheckpoint()
+        } catch {
+            errorMessage = "接力到 iPhone 失败：\(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - Cloud Checkpoint Save & Restore
+
+    func saveCloudCheckpoint() async {
+        guard let track = currentTrack else { return }
+        let sourceQueue = queue.isEmpty ? [track] : queue
+        let sourceIndex = currentIndex ?? (sourceQueue.firstIndex(where: { $0.id == track.id }) ?? 0)
+        let capped = WatchRemotePlaybackState.cappedWindow(queue: sourceQueue, currentIndex: sourceIndex, maxCount: 40)
+        guard capped.tracks.indices.contains(capped.relativeIndex) else { return }
+
+        let checkpoint = WatchPlaybackCheckpoint(
+            currentTrack: track,
+            queue: capped.tracks,
+            currentIndex: capped.relativeIndex,
+            progress: elapsed,
+            repeatMode: repeatMode,
+            isShuffled: isShuffleEnabled,
+            sourceDeviceName: WKInterfaceDevice.current().name,
+            updatedAt: Date()
+        )
+        lastCheckpointSavedAt = Date()
+        try? await CloudSyncEngine.shared.pushPlaybackCheckpoint(checkpoint)
+    }
+
+    @discardableResult
+    func restoreCloudCheckpointIfNeeded() async -> WatchPlaybackCheckpoint? {
+        guard localPlayer.currentTrack == nil else { return nil }
+        guard let checkpoint = try? await CloudSyncEngine.shared.pullPlaybackCheckpoint() else { return nil }
+        restorableCheckpoint = checkpoint
+        return checkpoint
+    }
+
+    func applyRestoredCheckpoint(_ checkpoint: WatchPlaybackCheckpoint, autoplay: Bool = false) {
+        let tracks = checkpoint.queue.isEmpty ? [checkpoint.currentTrack] : checkpoint.queue
+        let index = tracks.indices.contains(checkpoint.currentIndex)
+            ? checkpoint.currentIndex
+            : (tracks.firstIndex(where: { $0.id == checkpoint.currentTrack.id }) ?? 0)
+        route = .local
+        localPlayer.managesNowPlayingInfo = true
+        localPlayer.setRepeatMode(checkpoint.repeatMode)
+        localPlayer.setShuffle(checkpoint.isShuffled)
+        localPlayer.play(tracks, startingAt: index, position: checkpoint.progress, autoplay: autoplay, source: .none)
+        restorableCheckpoint = nil
+        syncMirroredState(forceWidgetCheck: true)
+    }
+
+    // MARK: - App Group Snapshots & Coalesced Widget Reloads
+
+    func refreshQuickPlaySnapshot(pinnedPlaylists: [WatchPinnedPlaylist]? = nil) {
+        let pinned = pinnedPlaylists ?? WatchOfflineManager.shared.config.pinList.pinnedPlaylists
+        let offlineCount = WatchOfflineManager.shared.items.count
+
+        var items: [WatchQuickPlayItem] = [
+            WatchQuickPlayItem(
+                id: "daily",
+                title: "每日推荐",
+                subtitle: "全平台聚合精选",
+                systemImage: "sparkles",
+                deepLink: URL(string: "comusicwatch://daily")!
+            ),
+            WatchQuickPlayItem(
+                id: "offline",
+                title: "离线曲库",
+                subtitle: offlineCount > 0 ? "已缓存 \(offlineCount) 首" : "无网也能听",
+                systemImage: "arrow.down.circle.fill",
+                deepLink: URL(string: "comusicwatch://offline")!
+            ),
+            WatchQuickPlayItem(
+                id: "fm",
+                title: "私人漫游",
+                subtitle: "随心电台",
+                systemImage: "dot.radiowaves.left.and.right",
+                deepLink: URL(string: "comusicwatch://fm")!
+            )
+        ]
+
+        for playlist in pinned.prefix(3) {
+            if let url = URL(string: "comusicwatch://playlist/\(playlist.id)") {
+                items.append(
+                    WatchQuickPlayItem(
+                        id: "playlist:\(playlist.id)",
+                        title: playlist.name,
+                        subtitle: playlist.provider.name,
+                        systemImage: "music.note.list",
+                        deepLink: url
+                    )
+                )
+            }
+        }
+
+        let snapshot = WatchQuickPlaySnapshot(
+            items: items,
+            offlineTrackCount: offlineCount,
+            updatedAt: Date()
+        )
+        ComusicAppGroup.writeQuickPlay(snapshot, to: appGroupDirectoryOverride)
+        scheduleWidgetReload()
+    }
+
+    private func writeNowPlayingSnapshot() {
+        guard let track = currentTrack else { return }
+        let snapshot = WatchNowPlayingSnapshot(
+            trackID: track.id,
+            provider: track.provider,
+            title: track.name,
+            artist: track.artistNames,
+            album: track.album.name,
+            artworkFilename: artworkThumbnailData != nil ? ComusicAppGroup.artworkThumbFilename : nil,
+            artworkRGB: artworkRGB,
+            isPlaying: wantsPlayback,
+            isFavorite: isFavorite,
+            isOffline: isCurrentTrackOffline,
+            elapsed: elapsed,
+            duration: duration,
+            route: route,
+            updatedAt: Date()
+        )
+        ComusicAppGroup.writeNowPlaying(snapshot, to: appGroupDirectoryOverride)
+    }
+
+    private func clearWidgetNowPlaying() {
+        ComusicAppGroup.writeArtworkThumbnail(nil, to: appGroupDirectoryOverride)
+        if let root = appGroupDirectoryOverride ?? ComusicAppGroup.containerURL {
+            try? FileManager.default.removeItem(at: root.appendingPathComponent(ComusicAppGroup.nowPlayingFilename))
+        }
+        lastWidgetSignature = nil
+        scheduleWidgetReload()
+    }
+
+    /// Writes `WatchNowPlayingSnapshot` and triggers a coalesced WidgetKit reload
+    /// ONLY when track / play-state / favorite / offline / route / artwork changes.
+    /// NEVER called for 0.5s progress ticks!
+    private func syncWidgetStateIfNeeded(force: Bool = false) {
+        let signature = WidgetSyncSignature(
+            trackID: currentTrack?.id,
+            isPlaying: wantsPlayback,
+            isFavorite: isFavorite,
+            isOffline: isCurrentTrackOffline,
+            route: route,
+            artworkTrackID: artworkThumbnailData != nil ? loadedArtworkTrackID : nil
+        )
+        guard force || signature != lastWidgetSignature else { return }
+        lastWidgetSignature = signature
+        writeNowPlayingSnapshot()
+        scheduleWidgetReload()
+    }
+
+    private func scheduleWidgetReload() {
+        widgetReloadTask?.cancel()
+        widgetReloadTask = Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            #if canImport(WidgetKit)
+            WidgetCenter.shared.reloadAllTimelines()
+            #endif
+        }
+    }
+
+    private func scheduleCheckpointSave(immediate: Bool) {
+        guard currentTrack != nil else { return }
+        if !immediate, Date().timeIntervalSince(lastCheckpointSavedAt) < 15 { return }
+        checkpointTask?.cancel()
+        checkpointTask = Task { [weak self] in
+            if !immediate {
+                try? await Task.sleep(for: .seconds(1))
+            }
+            guard let self, !Task.isCancelled else { return }
+            await self.saveCloudCheckpoint()
+        }
+    }
+
+    // MARK: - Sub-Engine Binding & Artwork Processing
+
+    private func bindSubEngines() {
+        // Mirror localPlayer state changes.
+        localPlayer.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.route == .local else { return }
+                    self.syncMirroredState(forceWidgetCheck: false)
+                }
+            }
+            .store(in: &cancellables)
+
+        // Mirror remotePlayer state & iPhone banner changes.
+        remotePlayer.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.updateIPhoneBannerState()
+                    if self.route == .remoteIPhone {
+                        self.syncMirroredState(forceWidgetCheck: false)
+                    }
+                }
+            }
+            .store(in: &cancellables)
+
+        // Observe offline items & config changes to refresh quick-play and offline badges.
+        WatchOfflineManager.shared.$items
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                if let track = self.currentTrack, self.route == .local {
+                    self.isCurrentTrackOffline = WatchOfflineManager.shared.isOffline(track)
+                    self.syncWidgetStateIfNeeded()
+                }
+                self.refreshQuickPlaySnapshot()
+            }
+            .store(in: &cancellables)
+
+        WatchOfflineManager.shared.$config
+            .receive(on: RunLoop.main)
+            .sink { [weak self] config in
+                guard let self else { return }
+                if self.playbackMode != config.playbackMode {
+                    self.playbackMode = config.playbackMode
+                }
+                self.refreshQuickPlaySnapshot(pinnedPlaylists: config.pinList.pinnedPlaylists)
+            }
+            .store(in: &cancellables)
+
+        // Reset catalog caches when WatchAccountStore updates accounts.
+        WatchAccountStore.shared.$accounts
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.catalog.handleAccountsChanged()
+            }
+            .store(in: &cancellables)
+    }
+
+    private func applyPlaybackModePolicy() {
+        switch playbackMode {
+        case .standalone:
+            if route != .local {
+                switchRoute(to: .local)
+            }
+        case .companionRemote:
+            if isIPhoneReachable && !localPlayer.wantsPlayback && route != .remoteIPhone {
+                switchRoute(to: .remoteIPhone)
+            }
+        case .auto:
+            // Auto mode never interrupts active local playback; gentle banner invites user to switch/handoff.
+            break
+        }
+    }
+
+    private func updateIPhoneBannerState() {
+        isIPhoneReachable = remotePlayer.isReachable
+        if let track = remotePlayer.currentTrack, remotePlayer.wantsPlayback || remotePlayer.isReachable {
+            isIPhoneActivelyPlaying = remotePlayer.wantsPlayback
+            iPhoneRemoteTrackSummary = WatchRemoteTrackSummary(
+                trackID: track.id,
+                title: track.name,
+                artist: track.artistNames,
+                artworkURL: track.album.picUrl,
+                isPlaying: remotePlayer.wantsPlayback,
+                elapsed: remotePlayer.elapsed,
+                duration: remotePlayer.duration
+            )
+        } else {
+            isIPhoneActivelyPlaying = false
+            iPhoneRemoteTrackSummary = nil
+        }
+
+        if playbackMode == .companionRemote, isIPhoneActivelyPlaying, !localPlayer.wantsPlayback, route != .remoteIPhone {
+            switchRoute(to: .remoteIPhone)
+        }
+    }
+
+    private func syncMirroredState(forceWidgetCheck: Bool) {
+        let trackChanged: Bool
+        switch route {
+        case .local:
+            queue = localPlayer.queue
+            currentIndex = localPlayer.currentIndex
+            trackChanged = currentTrack?.id != localPlayer.currentTrack?.id
+            currentTrack = localPlayer.currentTrack
+            elapsed = localPlayer.elapsed
+            duration = localPlayer.duration
+            wantsPlayback = localPlayer.wantsPlayback
+            isBuffering = localPlayer.isBuffering
+            errorMessage = localPlayer.errorMessage
+            repeatMode = localPlayer.repeatMode
+            isShuffleEnabled = localPlayer.isShuffleEnabled
+            isCurrentTrackOffline = localPlayer.currentTrackIsOffline
+            resolvedQuality = localPlayer.resolvedQuality
+            resolvedSourceName = localPlayer.resolvedSourceName
+        case .remoteIPhone:
+            queue = remotePlayer.queue
+            currentIndex = remotePlayer.currentIndex
+            trackChanged = currentTrack?.id != remotePlayer.currentTrack?.id
+            currentTrack = remotePlayer.currentTrack
+            elapsed = remotePlayer.elapsed
+            duration = remotePlayer.duration
+            wantsPlayback = remotePlayer.wantsPlayback
+            isBuffering = remotePlayer.isBuffering
+            errorMessage = remotePlayer.errorMessage
+            repeatMode = remotePlayer.repeatMode
+            isShuffleEnabled = remotePlayer.isShuffleEnabled
+            isFavorite = remotePlayer.isFavorite
+            remoteVolume = remotePlayer.volume
+            isCurrentTrackOffline = currentTrack.map { WatchOfflineManager.shared.isOffline($0) } ?? false
+            resolvedQuality = nil
+            resolvedSourceName = "iPhone"
+        }
+
+        lyricsController.update(playbackTime: elapsed)
+
+        if trackChanged || currentTrack?.id != lastLoadedTrackID {
+            lastLoadedTrackID = currentTrack?.id
+            handleTrackTransition(to: currentTrack)
+        }
+
+        syncWidgetStateIfNeeded(force: forceWidgetCheck)
+    }
+
+    private func handleTrackTransition(to track: Track?) {
+        lyricsController.load(for: track, catalog: catalog, playbackTime: elapsed)
+        loadArtwork(for: track)
+
+        guard let track else {
+            isFavorite = false
+            return
+        }
+
+        if route == .local {
+            refreshLocalFavoriteStatus(for: track)
+        }
+        scheduleCheckpointSave(immediate: false)
+    }
+
+    private func refreshLocalFavoriteStatus(for track: Track) {
+        favoriteTask?.cancel()
+        if let cached = catalog.cachedIsFavorite(track) {
+            isFavorite = cached
+        }
+        favoriteTask = Task { [weak self] in
+            guard let self else { return }
+            let liked = (try? await self.catalog.isFavorite(track)) ?? false
+            guard !Task.isCancelled, self.currentTrack?.id == track.id, self.route == .local else { return }
+            if self.isFavorite != liked {
+                self.isFavorite = liked
+                self.syncWidgetStateIfNeeded()
+            }
+        }
+    }
+
+    private func loadArtwork(for track: Track?) {
+        artworkTask?.cancel()
+        guard let track else {
+            loadedArtworkTrackID = nil
+            artworkColor = nil
+            artworkRGB = nil
+            artworkImage = nil
+            artworkThumbnailData = nil
+            localPlayer.setArtworkImage(nil)
+            return
+        }
+        if loadedArtworkTrackID == track.id, artworkImage != nil {
+            return
+        }
+
+        loadedArtworkTrackID = nil
+        artworkColor = nil
+        artworkRGB = nil
+        artworkImage = nil
+        artworkThumbnailData = nil
+        localPlayer.setArtworkImage(nil)
+
+        guard let rawPic = track.album.picUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawPic.isEmpty,
+              let url = rawPic.resizedImageURL(256) ?? URL(string: rawPic) else {
+            return
+        }
+
+        let targetTrackID = track.id
+        artworkTask = Task { [weak self] in
+            guard let (data, _) = try? await URLSession.shared.data(from: url) else { return }
+            let processed = await Task.detached(priority: .utility) {
+                WatchArtworkColor.processArtworkData(data, maxPixelSize: 160, jpegQuality: 0.78)
+            }.value
+            guard let self, !Task.isCancelled, self.currentTrack?.id == targetTrackID else { return }
+
+            self.loadedArtworkTrackID = targetTrackID
+            self.artworkColor = processed.color
+            self.artworkRGB = processed.color?.rgbArray
+            self.artworkImage = processed.image
+            self.artworkThumbnailData = processed.jpegData
+
+            if self.route == .local {
+                self.localPlayer.setArtworkImage(processed.image)
+            }
+            if let jpeg = processed.jpegData {
+                ComusicAppGroup.writeArtworkThumbnail(jpeg, to: self.appGroupDirectoryOverride)
+            }
+            self.syncWidgetStateIfNeeded()
+        }
+    }
+
+    // MARK: - WatchSystemRemoteCommandDelegate
+
+    func handleRemotePlay() { resume() }
+    func handleRemotePause() { pause() }
+    func handleRemoteTogglePlayPause() { togglePlayback() }
+    func handleRemoteNext() { next() }
+    func handleRemotePrevious() { previous() }
+    func handleRemoteSeek(to seconds: TimeInterval) { seek(to: seconds) }
+}

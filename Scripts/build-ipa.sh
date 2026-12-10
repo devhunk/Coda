@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds CodaIOS with xcodebuild and packages an unsigned .ipa (Payload/CodaIOS.app).
+# Builds ComusicIOS with xcodebuild and packages an unsigned .ipa (Payload/ComusicIOS.app).
 # Usage: Scripts/build-ipa.sh [Release|Debug]
 set -euo pipefail
 
@@ -28,9 +28,9 @@ BUILD_NUMBER="${BUILD_NUMBER:-1}"
 [ -n "$ENV_MARKETING_VERSION" ] && MARKETING_VERSION="$ENV_MARKETING_VERSION"
 [ -n "$ENV_BUILD_NUMBER" ] && BUILD_NUMBER="$ENV_BUILD_NUMBER"
 
-ARCHIVE_PATH="${ARCHIVE_PATH:-$ROOT/build/Coda-unsigned.xcarchive}"
+ARCHIVE_PATH="${ARCHIVE_PATH:-$ROOT/build/Comusic-unsigned.xcarchive}"
 DERIVED_DATA_PATH="${DERIVED_DATA_PATH:-$ROOT/build/DerivedData}"
-OUTPUT_IPA="${OUTPUT_IPA:-$ROOT/dist/Coda-unsigned.ipa}"
+OUTPUT_IPA="${OUTPUT_IPA:-$ROOT/dist/Comusic-unsigned.ipa}"
 
 mkdir -p "$(dirname "$OUTPUT_IPA")"
 ABS_OUTPUT_IPA="$(cd "$(dirname "$OUTPUT_IPA")" && pwd)/$(basename "$OUTPUT_IPA")"
@@ -40,8 +40,8 @@ mkdir -p "$(dirname "$ARCHIVE_PATH")" "$DERIVED_DATA_PATH"
 
 XCODEBUILD_CMD=(
   xcodebuild
-  -workspace "$ROOT/ios/CodaIOS.xcworkspace"
-  -scheme CodaIOS
+  -workspace "$ROOT/ios/ComusicIOS.xcworkspace"
+  -scheme ComusicIOS
   -configuration "$CONF"
   -destination 'generic/platform=iOS'
   -archivePath "$ARCHIVE_PATH"
@@ -55,39 +55,39 @@ XCODEBUILD_CMD=(
   CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
 )
 
-if [ -n "${CODA_BUILD_BUNDLE_ID:-}" ]; then
-  XCODEBUILD_CMD+=(PRODUCT_BUNDLE_IDENTIFIER="$CODA_BUILD_BUNDLE_ID")
+if [ -n "${COMUSIC_BUILD_BUNDLE_ID:-}" ]; then
+  XCODEBUILD_CMD+=(COMUSIC_BUNDLE_IDENTIFIER="$COMUSIC_BUILD_BUNDLE_ID")
 fi
-if [ -n "${CODA_BUILD_DISPLAY_NAME:-}" ]; then
-  XCODEBUILD_CMD+=(INFOPLIST_KEY_CFBundleDisplayName="$CODA_BUILD_DISPLAY_NAME")
+if [ -n "${COMUSIC_BUILD_DISPLAY_NAME:-}" ]; then
+  XCODEBUILD_CMD+=(INFOPLIST_KEY_CFBundleDisplayName="$COMUSIC_BUILD_DISPLAY_NAME")
 fi
 
 "${XCODEBUILD_CMD[@]}" archive
 
-APP_BUNDLE="$ARCHIVE_PATH/Products/Applications/CodaIOS.app"
+APP_BUNDLE="$ARCHIVE_PATH/Products/Applications/ComusicIOS.app"
 if [ ! -d "$APP_BUNDLE" ]; then
   echo "ERROR: archive did not produce $APP_BUNDLE" >&2
   exit 1
 fi
 
-STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/coda-ipa-stage.XXXXXX")"
+STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/comusic-ipa-stage.XXXXXX")"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 
 mkdir -p "$STAGE_DIR/Payload"
-cp -a "$APP_BUNDLE" "$STAGE_DIR/Payload/CodaIOS.app"
-rm -rf "$STAGE_DIR/Payload/CodaIOS.app/_CodeSignature" "$STAGE_DIR/Payload/CodaIOS.app/embedded.mobileprovision"
+cp -a "$APP_BUNDLE" "$STAGE_DIR/Payload/ComusicIOS.app"
+rm -rf "$STAGE_DIR/Payload/ComusicIOS.app/_CodeSignature" "$STAGE_DIR/Payload/ComusicIOS.app/embedded.mobileprovision"
 find "$STAGE_DIR/Payload" -name '.DS_Store' -delete
 
 rm -f "$ABS_OUTPUT_IPA"
 (cd "$STAGE_DIR" && zip -qry "$ABS_OUTPUT_IPA" Payload)
 
 unzip -tq "$ABS_OUTPUT_IPA" >/dev/null
-if ! unzip -l "$ABS_OUTPUT_IPA" | grep -q "Payload/CodaIOS.app/Info.plist"; then
-  echo "ERROR: Payload/CodaIOS.app/Info.plist missing from $ABS_OUTPUT_IPA" >&2
+if ! unzip -l "$ABS_OUTPUT_IPA" | grep -q "Payload/ComusicIOS.app/Info.plist"; then
+  echo "ERROR: Payload/ComusicIOS.app/Info.plist missing from $ABS_OUTPUT_IPA" >&2
   exit 1
 fi
 
-BUILT_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$STAGE_DIR/Payload/CodaIOS.app/Info.plist")"
-BUILT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$STAGE_DIR/Payload/CodaIOS.app/Info.plist")"
-BUILT_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$STAGE_DIR/Payload/CodaIOS.app/Info.plist")"
+BUILT_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$STAGE_DIR/Payload/ComusicIOS.app/Info.plist")"
+BUILT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$STAGE_DIR/Payload/ComusicIOS.app/Info.plist")"
+BUILT_BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$STAGE_DIR/Payload/ComusicIOS.app/Info.plist")"
 echo "Built $ABS_OUTPUT_IPA ($CONF, $BUILT_ID, $BUILT_VER ($BUILT_BUILD))"

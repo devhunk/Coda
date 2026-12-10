@@ -3,7 +3,7 @@
 > 状态：草案 v1（2026-08-27）
 > 分支：`worktree-automix`
 
-Coda 的 AutoMix：队列自动衔接时，在乐句边界做节拍对齐的无缝过渡——BPM 相近时变速对拍混音，不适合时自动退化为普通交叉淡出，再不行则无缝硬切（gapless）。对标 Apple Music AutoMix 的完整形态。
+Comusic 的 AutoMix：队列自动衔接时，在乐句边界做节拍对齐的无缝过渡——BPM 相近时变速对拍混音，不适合时自动退化为普通交叉淡出，再不行则无缝硬切（gapless）。对标 Apple Music AutoMix 的完整形态。
 
 ## 已对齐的决策
 
@@ -203,7 +203,7 @@ struct BeatMatchedPlan {
 - 设置页 `StemModelsSettingsSection`（AutoMix 分组，增强过渡开关下方）调用 `StemModelDownloader.shared`：
   下载到临时文件 → 校验 SHA-256 → 原子移动到 `~/Library/Application Support/<bundle identifier>/Models/`。
   校验不过的文件一律删除并回到"未下载"，不会被使用。
-- 摘要与字节数硬编码在两处（StemKit `ModelDescriptor`、CodaCore `StemModelSpec`），
+- 摘要与字节数硬编码在两处（StemKit `ModelDescriptor`、ComusicCore `StemModelSpec`），
   由 `StemModelDownloaderTests.manifestMatchesStemKitsDescriptors` 保证不漂移。
 - 上游地址（Hugging Face / ZFTurbo 的 PyTorch checkpoint）保留在 `ModelDescriptor.url` 里，
   仅供脚本和溯源使用；四轨模型的上游是 `.ckpt`，转换仍由 `Scripts/fetch-4stem-checkpoint.sh` 完成。

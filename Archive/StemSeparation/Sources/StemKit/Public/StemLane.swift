@@ -7,7 +7,7 @@ import Foundation
 /// checkpoint's output order can be written down as `[StemLane]` and nothing
 /// else has to know what the model called its channels.
 ///
-/// ``other`` is deliberately *last* and deliberately special: for Coda it is
+/// ``other`` is deliberately *last* and deliberately special: for Comusic it is
 /// never read out of the model, it is the residual `mixture − vocals − drums −
 /// bass`. See ``SeparatedStems`` for why.
 public enum StemLane: String, Sendable, Hashable, CaseIterable, Codable {

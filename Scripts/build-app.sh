@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds Coda with SwiftPM and wraps the product into a .app bundle.
+# Builds Comusic with SwiftPM and wraps the product into a .app bundle.
 # Usage: Scripts/build-app.sh [debug|release]
 set -euo pipefail
 
@@ -9,7 +9,7 @@ cd "$ROOT"
 
 CONF="${1:-debug}"
 source "$ROOT/Scripts/app-identity.sh"
-BUNDLE_ID="${CODA_BUILD_BUNDLE_ID:-$BUNDLE_ID}"
+BUNDLE_ID="${COMUSIC_BUILD_BUNDLE_ID:-$BUNDLE_ID}"
 # Version resolution: environment > version.env > defaults.
 ENV_MARKETING_VERSION="${MARKETING_VERSION:-}"
 ENV_BUILD_NUMBER="${BUILD_NUMBER:-}"
@@ -19,8 +19,11 @@ BUILD_NUMBER="1"
 [ -n "$ENV_MARKETING_VERSION" ] && MARKETING_VERSION="$ENV_MARKETING_VERSION"
 [ -n "$ENV_BUILD_NUMBER" ] && BUILD_NUMBER="$ENV_BUILD_NUMBER"
 
-SPARKLE_FEED_URL="https://github.com/$REPO/releases/latest/download/appcast.xml"
-SPARKLE_PUBLIC_ED_KEY="${CODA_SPARKLE_PUBLIC_ED_KEY:-}"
+SPARKLE_FEED_URL=""
+if [ -n "$REPO" ]; then
+  SPARKLE_FEED_URL="https://github.com/$REPO/releases/latest/download/appcast.xml"
+fi
+SPARKLE_PUBLIC_ED_KEY="${COMUSIC_SPARKLE_PUBLIC_ED_KEY:-}"
 
 BUILD_DIR="$ROOT/.build/app"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
@@ -59,7 +62,7 @@ build_slice() { # [triple] — prints nothing; sets SLICE_BIN_PATH
     ${triple_flags[@]+"${triple_flags[@]}"} --show-bin-path)"
 }
 
-SLICE_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/coda-slices.XXXXXX")"
+SLICE_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/comusic-slices.XXXXXX")"
 trap 'rm -rf "$SLICE_STAGE"' EXIT
 
 SLICE_BINARIES=()
@@ -100,8 +103,8 @@ mkdir -p "$APP_BUNDLE/Contents/Frameworks"
 cp -a "$SPARKLE_FW" "$APP_BUNDLE/Contents/Frameworks/"
 
 # Localization tables → Bundle.main
-cp "$ROOT/Sources/Coda/Resources/PrivacyInfo.xcprivacy" "$APP_BUNDLE/Contents/Resources/"
-for lproj in "$ROOT"/Sources/Coda/Resources/*.lproj; do
+cp "$ROOT/Sources/Comusic/Resources/PrivacyInfo.xcprivacy" "$APP_BUNDLE/Contents/Resources/"
+for lproj in "$ROOT"/Sources/Comusic/Resources/*.lproj; do
   [ -d "$lproj" ] && cp -R "$lproj" "$APP_BUNDLE/Contents/Resources/"
 done
 
@@ -120,8 +123,8 @@ if [ -d "$ICON_SOURCE" ]; then
   SHARED_ASSETS="$BUILD_DIR/SharedAssets.xcassets"
   mkdir -p "$SHARED_ASSETS"
   for asset in CollectionStar FavoriteHeart FavoriteHeartFilled HeartPulse PlaylistAddNetease PlaylistAddQQ PlaylistAddKugou PlaylistAddQishui PlaylistAddBodian PlaylistClose PlaylistConfirm LyricsLanguages LyricsRomaji LyricsTimingEarlier LyricsTimingReset LyricsTimingLater; do
-    if [ -d "$ROOT/ios/CodaIOS/Assets.xcassets/$asset.imageset" ]; then
-      cp -R "$ROOT/ios/CodaIOS/Assets.xcassets/$asset.imageset" "$SHARED_ASSETS/"
+    if [ -d "$ROOT/ios/ComusicIOS/Assets.xcassets/$asset.imageset" ]; then
+      cp -R "$ROOT/ios/ComusicIOS/Assets.xcassets/$asset.imageset" "$SHARED_ASSETS/"
     fi
   done
   xcrun actool "$ICON_SOURCE" "$SHARED_ASSETS" \
@@ -173,19 +176,19 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
-    <key>NSHumanReadableCopyright</key><string>© 2026 Coda contributors; based on Kumone © 2026 missuo</string>
+    <key>NSHumanReadableCopyright</key><string>© 2026 Comusic contributors; based on Kumone © 2026 missuo</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsArbitraryLoads</key><true/>
     </dict>
-    <key>CodaGitCommit</key><string>$GIT_COMMIT</string>
+    <key>ComusicGitCommit</key><string>$GIT_COMMIT</string>
     <key>SUFeedURL</key><string>$SPARKLE_FEED_URL</string>
     <key>SUPublicEDKey</key><string>$SPARKLE_PUBLIC_ED_KEY</string>
     <key>SUEnableAutomaticChecks</key><false/>
-    <key>CodaReleaseRepository</key><string>$REPO</string>
-    <key>CodaDeveloperName</key><string>$DEVELOPER_NAME</string>
+    <key>ComusicReleaseRepository</key><string>$REPO</string>
+    <key>ComusicDeveloperName</key><string>$DEVELOPER_NAME</string>
 </dict>
 </plist>
 PLIST

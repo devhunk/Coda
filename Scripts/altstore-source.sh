@@ -52,7 +52,7 @@ MIN_OS="$(setting IPHONEOS_DEPLOYMENT_TARGET)"
 REPO="${GITHUB_REPOSITORY:-$REPO}"
 RELEASE_BASE="https://github.com/$REPO/releases/download/v$VERSION"
 ICON_URL="https://raw.githubusercontent.com/$REPO/main/docs/assets/icon.png"
-TINT="#EC4949" # Theme.accent — Sources/Coda/DesignSystem/Theme.swift
+TINT="#EC4949" # Theme.accent — Sources/Comusic/DesignSystem/Theme.swift
 SIZE="$(wc -c < "$IPA" | tr -d '[:space:]')"
 DATE="$(date -u +%Y-%m-%d)"
 
@@ -82,16 +82,16 @@ NOTES_JSON="$(
 
 cat <<JSON
 {
-  "name": "Coda",
+  "name": "Comusic",
   "subtitle": "多平台原生音乐客户端 · Native music client",
-  "description": "Coda 是独立维护的原生音乐客户端，支持网易云音乐、QQ 音乐、酷狗音乐与汽水音乐，各平台能力不同。iOS IPA 未签名，需通过适用的侧载签名工具安装。\n\nAn independently maintained native music client for NetEase Cloud Music, QQ Music, KuGou and Qishui. Service capabilities vary. The iOS IPA requires signing before installation.",
+  "description": "Comusic 是独立维护的原生音乐客户端，支持网易云音乐、QQ 音乐、酷狗音乐与汽水音乐，各平台能力不同。iOS IPA 未签名，需通过适用的侧载签名工具安装。\n\nAn independently maintained native music client for NetEase Cloud Music, QQ Music, KuGou and Qishui. Service capabilities vary. The iOS IPA requires signing before installation.",
   "iconURL": "$ICON_URL",
   "website": "https://github.com/$REPO",
   "tintColor": "$TINT",
   "featuredApps": ["$BUNDLE_ID"],
   "apps": [
     {
-      "name": "Coda",
+      "name": "Comusic",
       "bundleIdentifier": "$BUNDLE_ID",
       "developerName": "$DEVELOPER_NAME",
       "subtitle": "多平台原生音乐客户端 · Native music client",

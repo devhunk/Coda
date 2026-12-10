@@ -3,7 +3,7 @@ import Foundation
 import PackageDescription
 
 // Command Line Tools (no Xcode) ship Testing.framework outside the default
-// search paths. Opt in with CODA_CLT_TESTING=1 to wire it up so `swift test`
+// search paths. Opt in with COMUSIC_CLT_TESTING=1 to wire it up so `swift test`
 // works there; leave it unset with Xcode (and in CI), where these flags are
 // unnecessary.
 //
@@ -12,17 +12,17 @@ import PackageDescription
 // its canImport(Testing) fails and it silently runs 0 tests; but exposing
 // the swiftmodule during the test-target compile kills the framework
 // autolink and the link fails with undefined Testing symbols):
-//   1. Build once (CODA_CLT_TESTING=1 swift build --build-tests) with NO
+//   1. Build once (COMUSIC_CLT_TESTING=1 swift build --build-tests) with NO
 //      Testing.swiftmodule symlink present, so the test objects compile
 //      against the framework (autolink intact).
 //   2. ln -sfn "$CLT/Frameworks/Testing.framework/Versions/A/Modules/\
 //      Testing.swiftmodule" .build/arm64-apple-macosx/debug/Modules/ ,
-//      rm -rf .build/arm64-apple-macosx/debug/CodaPackageTests.derived ,
-//      then CODA_CLT_TESTING=1 swift test — the runner regenerates with
+//      rm -rf .build/arm64-apple-macosx/debug/ComusicPackageTests.derived ,
+//      then COMUSIC_CLT_TESTING=1 swift test — the runner regenerates with
 //      Testing visible while the cached test objects keep their autolink
 //      records.
 let cltDeveloperDir = "/Library/Developer/CommandLineTools/Library/Developer"
-let cltHasTesting = ProcessInfo.processInfo.environment["CODA_CLT_TESTING"] == "1"
+let cltHasTesting = ProcessInfo.processInfo.environment["COMUSIC_CLT_TESTING"] == "1"
 let cltTestingSwiftSettings: [SwiftSetting] = cltHasTesting
     ? [.unsafeFlags(["-F", cltDeveloperDir + "/Frameworks"])]
     : []
@@ -35,26 +35,36 @@ let cltTestingLinkerSettings: [LinkerSetting] = cltHasTesting
     : []
 
 let package = Package(
-    name: "Coda",
+    name: "Comusic",
     defaultLocalization: "zh-Hans",
-    platforms: [.macOS("15.0"), .iOS("16.0")],
+    platforms: [.macOS("15.0"), .iOS("16.0"), .watchOS("10.0")],
     products: [
-        .executable(name: "Coda", targets: ["CodaLauncher"]),
-        .library(name: "CodaCore", targets: ["CodaCore"]),
+        .executable(name: "Comusic", targets: ["ComusicLauncher"]),
+        .library(name: "ComusicMusicKit", targets: ["ComusicMusicKit"]),
+        .library(name: "ComusicCore", targets: ["ComusicCore"]),
     ],
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.9.5"),
     ],
     targets: [
         .target(
-            name: "CodaCore",
+            name: "ComusicMusicKit",
+            path: "Sources/ComusicMusicKit",
+            resources: [.copy("API/QishuiVerificationAssets")],
+            swiftSettings: [
+                .swiftLanguageMode(.v5),
+            ]
+        ),
+        .target(
+            name: "ComusicCore",
             dependencies: [
+                "ComusicMusicKit",
                 .product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS])),
-                .target(name: "CodaObjC", condition: .when(platforms: [.macOS])),
+                .target(name: "ComusicObjC", condition: .when(platforms: [.macOS])),
             ],
-            path: "Sources/Coda",
+            path: "Sources/Comusic",
             exclude: ["Resources"],
-            resources: [.copy("Features/Home/QishuiModeIcons"), .copy("Core/API/QishuiVerificationAssets")],
+            resources: [.copy("Features/Home/QishuiModeIcons")],
             swiftSettings: [
                 .swiftLanguageMode(.v5),
             ]
@@ -62,13 +72,13 @@ let package = Package(
         // Objective-C exception catching for the playback engine (macOS only):
         // AVFAudio reports some failures as NSExceptions Swift cannot catch.
         .target(
-            name: "CodaObjC",
-            path: "Sources/CodaObjC"
+            name: "ComusicObjC",
+            path: "Sources/ComusicObjC"
         ),
         .executableTarget(
-            name: "CodaLauncher",
+            name: "ComusicLauncher",
             dependencies: [
-                "CodaCore",
+                "ComusicCore",
                 .product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS])),
             ],
             path: "Sources/MacOS",
@@ -83,17 +93,18 @@ let package = Package(
         // NOTE: Tests/StreamingPlaybackTests is deliberately NOT a target here.
         // Those files `@testable import DeckHarness`, a module that only exists
         // inside the throwaway package Scripts/test-streaming-playback.sh builds
-        // in /tmp from Sources/Coda/Core/Player/Streaming plus a few cache
+        // in /tmp from Sources/Comusic/Core/Player/Streaming plus a few cache
         // helpers. Adding them as a .testTarget of this package would not
         // compile. Run them with `make test-streaming` (CI wires it in as a
         // non-blocking step, because one case asserts a real audio clock).
         .testTarget(
-            name: "CodaCoreTests",
+            name: "ComusicCoreTests",
             dependencies: [
-                "CodaCore",
-                .target(name: "CodaObjC", condition: .when(platforms: [.macOS])),
+                "ComusicMusicKit",
+                "ComusicCore",
+                .target(name: "ComusicObjC", condition: .when(platforms: [.macOS])),
             ],
-            path: "Tests/CodaCoreTests",
+            path: "Tests/ComusicCoreTests",
             resources: [.copy("Fixtures")],
             swiftSettings: [
                 .swiftLanguageMode(.v5),

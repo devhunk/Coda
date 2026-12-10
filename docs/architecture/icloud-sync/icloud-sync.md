@@ -9,11 +9,11 @@
 | Context | Component | Responsibilities |
 |:--------|:----------|:-----------------|
 | **UI and lifecycle** | `SyncSettingsSection`<br>`PlaybackHandoff`<br>`SyncedLoginButtons`<br>`PlaybackLifecycle` | Settings toggles, folder authorization, the continue-playback entry point and account import; observes app launch, foreground/background transitions and termination. |
-| **Coordination** | [`SyncService`](../../../Sources/Coda/Core/Sync/SyncService.swift) | Service facade and main coordinator. Owns the `connectionID` generation, merges pending domain work, runs the single execution loop `syncTask` and the periodic refresh `periodicRefreshTask`, and publishes UI state (`sessions`, `logins`, `errorMessage`). |
-| **Logical clock** | [`SyncRevisionClock`](../../../Sources/Coda/Core/Sync/SyncRevisionClock.swift) | Maintains the monotonically increasing `counter`, hands out `SyncRevision(counter, deviceID)`, and provides the ordering for per-field LWW in preferences. |
-| **Domains** | [`PreferencesSync`](../../../Sources/Coda/Core/Sync/PreferencesSync.swift)<br>[`LoginSync`](../../../Sources/Coda/Core/Sync/LoginSync.swift) | **Preferences**: per-field LWW merge; captures local edits and suppresses echoes with `lastObservedValues`.<br>**Login**: publishes this device's sign-in offer while it is signed in and withdraws it with a tombstone; collects other devices' offers. |
-| **Repository** | [`SyncRepository`](../../../Sources/Coda/Core/Sync/SyncRepository.swift)<br>[`PlaybackSyncStore`](../../../Sources/Coda/Core/Sync/PlaybackSyncStore.swift) | **Repository actor**: owns the `scopedURL` lifecycle, coordinates reads and writes with `NSFileCoordinator`, caches decoded records by file stamp, and cleans up `NSFileVersion` conflict versions.<br>**Playback store (struct)**: runs inside the repository's isolation; reuses queue snapshots and removes orphaned queues after 7 days. |
-| **Local engine** | [`PlaybackStateStorage`](../../../Sources/Coda/Core/Sync/PlaybackStateStorage.swift) | Its own serial queue; batches writes of the local `player-state.json` in a 150 ms debounce window and flushes synchronously on termination. |
+| **Coordination** | [`SyncService`](../../../Sources/Comusic/Core/Sync/SyncService.swift) | Service facade and main coordinator. Owns the `connectionID` generation, merges pending domain work, runs the single execution loop `syncTask` and the periodic refresh `periodicRefreshTask`, and publishes UI state (`sessions`, `logins`, `errorMessage`). |
+| **Logical clock** | [`SyncRevisionClock`](../../../Sources/Comusic/Core/Sync/SyncRevisionClock.swift) | Maintains the monotonically increasing `counter`, hands out `SyncRevision(counter, deviceID)`, and provides the ordering for per-field LWW in preferences. |
+| **Domains** | [`PreferencesSync`](../../../Sources/Comusic/Core/Sync/PreferencesSync.swift)<br>[`LoginSync`](../../../Sources/Comusic/Core/Sync/LoginSync.swift) | **Preferences**: per-field LWW merge; captures local edits and suppresses echoes with `lastObservedValues`.<br>**Login**: publishes this device's sign-in offer while it is signed in and withdraws it with a tombstone; collects other devices' offers. |
+| **Repository** | [`SyncRepository`](../../../Sources/Comusic/Core/Sync/SyncRepository.swift)<br>[`PlaybackSyncStore`](../../../Sources/Comusic/Core/Sync/PlaybackSyncStore.swift) | **Repository actor**: owns the `scopedURL` lifecycle, coordinates reads and writes with `NSFileCoordinator`, caches decoded records by file stamp, and cleans up `NSFileVersion` conflict versions.<br>**Playback store (struct)**: runs inside the repository's isolation; reuses queue snapshots and removes orphaned queues after 7 days. |
+| **Local engine** | [`PlaybackStateStorage`](../../../Sources/Comusic/Core/Sync/PlaybackStateStorage.swift) | Its own serial queue; batches writes of the local `player-state.json` in a 150 ms debounce window and flushes synchronously on termination. |
 | **Folder observation** | `SyncDirectoryPresenter` | An `NSFilePresenter` on the sync root that turns path events into refresh requests for the matching domains. |
 
 ---
@@ -54,7 +54,7 @@ struct SyncRecord<Payload: Codable>: Codable, Identifiable {
 ### Shared folder
 
 ```text
-Coda/
+Comusic/
 ├── repository.json                                     # Repository metadata
 └── Devices/
     ├── <Device-UUID-A>/                                # Device A's namespace
@@ -79,7 +79,7 @@ Local playback restore
 └── player-state.json
 
 Sync folder (iCloud Drive / user-authorized folder)
-└── Coda/
+└── Comusic/
     └── ...
 ```
 
@@ -238,4 +238,4 @@ Sync folder (iCloud Drive / user-authorized folder)
 
 > [!TIP]
 > **Local debugging cleanup**
-> If you changed the data format or tested with damaged files during development, turn sync off and delete the `Coda/` folder inside the sync folder. This device's playback restore data (`player-state.json`) lives in the sandbox and is not lost.
+> If you changed the data format or tested with damaged files during development, turn sync off and delete the `Comusic/` folder inside the sync folder. This device's playback restore data (`player-state.json`) lives in the sandbox and is not lost.

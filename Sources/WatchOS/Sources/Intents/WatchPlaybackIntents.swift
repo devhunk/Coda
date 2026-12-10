@@ -1,0 +1,252 @@
+import AppIntents
+import ComusicMusicKit
+import Foundation
+#if canImport(WidgetKit)
+import WidgetKit
+#endif
+
+// MARK: - Playback Control Intents (Audio Process, No Foreground UI)
+
+/// Toggles playback in the Watch app's audio process without bringing up foreground UI.
+/// Used by interactive Watch widgets (`Button(intent:)`), Siri, and Shortcuts.
+struct ToggleWatchPlaybackIntent: AudioPlaybackIntent {
+    static var title: LocalizedStringResource = "播放或暂停"
+    static var description = IntentDescription("在手表音频进程中切换 Comusic 的播放与暂停状态。")
+    static var openAppWhenRun: Bool = false
+
+    init() {}
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        #if !COMUSIC_WATCH_WIDGET_EXTENSION
+        let coordinator = WatchPlaybackCoordinator.shared
+        coordinator.activate()
+        coordinator.togglePlayback()
+        #endif
+        return .result()
+    }
+}
+
+/// Skips to the next track in the Watch app's audio process without launching UI.
+struct NextTrackIntent: AudioPlaybackIntent {
+    static var title: LocalizedStringResource = "下一首"
+    static var description = IntentDescription("切换到当前队列的下一首歌曲。")
+    static var openAppWhenRun: Bool = false
+
+    init() {}
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        #if !COMUSIC_WATCH_WIDGET_EXTENSION
+        let coordinator = WatchPlaybackCoordinator.shared
+        coordinator.activate()
+        coordinator.next()
+        #endif
+        return .result()
+    }
+}
+
+/// Returns to the previous track in the Watch app's audio process without launching UI.
+struct PreviousTrackIntent: AudioPlaybackIntent {
+    static var title: LocalizedStringResource = "上一首"
+    static var description = IntentDescription("切换到当前队列的上一首歌曲。")
+    static var openAppWhenRun: Bool = false
+
+    init() {}
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        #if !COMUSIC_WATCH_WIDGET_EXTENSION
+        let coordinator = WatchPlaybackCoordinator.shared
+        coordinator.activate()
+        coordinator.previous()
+        #endif
+        return .result()
+    }
+}
+
+/// Toggles favorite status for the current track in the Watch app's audio process.
+struct ToggleFavoriteIntent: AudioPlaybackIntent {
+    static var title: LocalizedStringResource = "收藏当前歌曲"
+    static var description = IntentDescription("收藏或取消收藏正在播放的歌曲。")
+    static var openAppWhenRun: Bool = false
+
+    init() {}
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        #if !COMUSIC_WATCH_WIDGET_EXTENSION
+        let coordinator = WatchPlaybackCoordinator.shared
+        coordinator.activate()
+        coordinator.toggleFavorite()
+        #endif
+        return .result()
+    }
+}
+
+// MARK: - Launch Intents (Siri & Apple Watch Ultra Action Button)
+
+/// Launches Comusic on Apple Watch and starts the aggregated 5-platform Daily Mix.
+struct PlayDailyMixIntent: AudioPlaybackIntent {
+    static var title: LocalizedStringResource = "播放每日推荐"
+    static var description = IntentDescription("打开 Comusic 并播放全平台聚合每日推荐歌单。")
+    static var openAppWhenRun: Bool = true
+
+    init() {}
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        #if !COMUSIC_WATCH_WIDGET_EXTENSION
+        let coordinator = WatchPlaybackCoordinator.shared
+        coordinator.activate()
+        await coordinator.playDailyRecommendations()
+        #endif
+        return .result()
+    }
+}
+
+/// Launches Comusic on Apple Watch and immediately plays the downloaded offline library.
+struct PlayOfflineFavoritesIntent: AudioPlaybackIntent {
+    static var title: LocalizedStringResource = "播放离线曲库"
+    static var description = IntentDescription("打开 Comusic 并直接播放已缓存到手表本地的离线歌曲。")
+    static var openAppWhenRun: Bool = true
+
+    init() {}
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        #if !COMUSIC_WATCH_WIDGET_EXTENSION
+        let coordinator = WatchPlaybackCoordinator.shared
+        coordinator.activate()
+        coordinator.playOfflineLibrary()
+        #endif
+        return .result()
+    }
+}
+
+/// Launches Comusic on Apple Watch and starts Personal FM radio.
+struct PlayPersonalFMIntent: AudioPlaybackIntent {
+    static var title: LocalizedStringResource = "播放私人漫游"
+    static var description = IntentDescription("打开 Comusic 并启动私人漫游电台。")
+    static var openAppWhenRun: Bool = true
+
+    init() {}
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        #if !COMUSIC_WATCH_WIDGET_EXTENSION
+        let coordinator = WatchPlaybackCoordinator.shared
+        coordinator.activate()
+        await coordinator.playPersonalFM()
+        #endif
+        return .result()
+    }
+}
+
+// MARK: - Widget Configuration Intents (Shared Between App & Watch Widgets)
+
+/// Parameter-free configuration intent for `NowPlayingWidget` so Smart Stack `RelevantIntent`
+/// (watchOS 10+) and `WidgetRelevance` (watchOS 11+) can promote it automatically without prompting the user.
+struct NowPlayingWidgetConfigurationIntent: WidgetConfigurationIntent {
+    static var title: LocalizedStringResource = "正在播放"
+    static var description = IntentDescription("显示当前播放曲目、实时进度与快捷控制。")
+
+    init() {}
+}
+
+/// One-tap destination for `QuickPlayWidget` complications and Smart Stack cards.
+enum WatchQuickPlayDestination: String, AppEnum, CaseIterable, Sendable {
+    case daily
+    case fm
+    case offline
+
+    static var typeDisplayRepresentation: TypeDisplayRepresentation {
+        TypeDisplayRepresentation(name: "快捷播放入口")
+    }
+
+    static var caseDisplayRepresentations: [WatchQuickPlayDestination: DisplayRepresentation] {
+        [
+            .daily: DisplayRepresentation(
+                title: "每日推荐",
+                subtitle: "全平台聚合精选",
+                image: .init(systemName: "sparkles")
+            ),
+            .fm: DisplayRepresentation(
+                title: "私人漫游",
+                subtitle: "随心电台",
+                image: .init(systemName: "dot.radiowaves.left.and.right")
+            ),
+            .offline: DisplayRepresentation(
+                title: "离线曲库",
+                subtitle: "无网也能听",
+                image: .init(systemName: "arrow.down.circle.fill")
+            ),
+        ]
+    }
+
+    var title: String {
+        switch self {
+        case .daily: return "每日推荐"
+        case .fm: return "私人漫游"
+        case .offline: return "离线曲库"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .daily: return "日推"
+        case .fm: return "漫游"
+        case .offline: return "离线"
+        }
+    }
+
+    var defaultSubtitle: String {
+        switch self {
+        case .daily: return "聚合精选"
+        case .fm: return "随心电台"
+        case .offline: return "离线播放"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .daily: return "sparkles"
+        case .fm: return "dot.radiowaves.left.and.right"
+        case .offline: return "arrow.down.circle.fill"
+        }
+    }
+
+    var deepLink: URL {
+        switch self {
+        case .daily: return URL(string: "comusicwatch://daily")!
+        case .fm: return URL(string: "comusicwatch://fm")!
+        case .offline: return URL(string: "comusicwatch://offline")!
+        }
+    }
+
+    var accessibilityLabel: String {
+        switch self {
+        case .daily: return "播放每日推荐"
+        case .fm: return "播放私人漫游"
+        case .offline: return "播放离线曲库"
+        }
+    }
+}
+
+/// Configuration intent for `QuickPlayWidget`, allowing circular / corner / inline complications
+/// to pin Personal FM, Offline Library, or Daily Mix while rectangular shows all three.
+struct QuickPlayWidgetConfigurationIntent: WidgetConfigurationIntent {
+    static var title: LocalizedStringResource = "快捷播放"
+    static var description = IntentDescription("一键打开每日推荐、私人漫游或离线曲库。")
+
+    @Parameter(title: "默认入口", default: .daily)
+    var destination: WatchQuickPlayDestination
+
+    init() {
+        self.destination = .daily
+    }
+
+    init(destination: WatchQuickPlayDestination) {
+        self.destination = destination
+    }
+}

@@ -1,20 +1,20 @@
 # 开源仓库与第三方参考索引
 
-本目录汇总 Coda 使用或参考的全部开源仓库。各条目的详细修改说明、参考版本与许可证全文见对应的说明文件。新增引用时，请同步更新本索引和对应说明。
+本目录汇总 Comusic 使用或参考的全部开源仓库。各条目的详细修改说明、参考版本与许可证全文见对应的说明文件。新增引用时，请同步更新本索引和对应说明。
 
 ## 1. 派生来源
 
 | 仓库 | 许可证 | 说明 |
 | --- | --- | --- |
-| [missuo/kumone](https://github.com/missuo/kumone) | LGPL-3.0（[Kumone-LGPL-3.0.txt](Kumone-LGPL-3.0.txt)） | Coda 的上游项目。保留原作者版权；派生前的版本历史见[上游变更记录](https://github.com/missuo/kumone/blob/main/CHANGELOG.md)。 |
+| [missuo/kumone](https://github.com/missuo/kumone) | LGPL-3.0（[Kumone-LGPL-3.0.txt](Kumone-LGPL-3.0.txt)） | Comusic 的上游项目。保留原作者版权；派生前的版本历史见[上游变更记录](https://github.com/missuo/kumone/blob/main/CHANGELOG.md)。 |
 
 ## 2. 集成或改编的代码与资源
 
 这些仓库的代码、算法或素材已进入本仓库，分发时需遵守其许可证。
 
-| 仓库 | 版本 | 许可证 | 在 Coda 中的位置 | 说明文件 |
+| 仓库 | 版本 | 许可证 | 在 Comusic 中的位置 | 说明文件 |
 | --- | --- | --- | --- | --- |
-| [dimitris-c/AudioStreaming](https://github.com/dimitris-c/AudioStreaming) | 1.2.8 `4d9bb98` | MIT | `Sources/Coda/Core/Player/Streaming`（iOS 播放） | [AudioStreaming.md](AudioStreaming.md) |
+| [dimitris-c/AudioStreaming](https://github.com/dimitris-c/AudioStreaming) | 1.2.8 `4d9bb98` | MIT | `Sources/Comusic/Core/Player/Streaming`（iOS 播放） | [AudioStreaming.md](AudioStreaming.md) |
 | [youshen2/MeloX](https://github.com/youshen2/MeloX) | `a41ea0e`、`09713ed` | GPL-3.0-only | `Core/Player/Lyrics`、`LyricsCursor`、`DesktopLyricScrollTransition`、歌词排版与网易云歌词请求 | [MeloX.md](MeloX.md) |
 | [XIaodou0416/Beans-Music](https://github.com/XIaodou0416/Beans-Music) | `f988131` | MIT | QQ 音乐 / 酷狗 API 与登录（`Core/API/Providers`） | [Beans-Music.md](Beans-Music.md) |
 | [WXRIW/Lyricify-Lyrics-Helper](https://github.com/WXRIW/Lyricify-Lyrics-Helper) | `77e7acb` | Apache-2.0 | `AlternativeLyricsAPI.swift`（QQ / 酷狗 / LRCLIB 歌词、KRC 解码） | [Lyricify-Lyrics-Helper.md](Lyricify-Lyrics-Helper.md) |
@@ -70,7 +70,7 @@
 
 ## 许可证说明
 
-Coda 整体以 AGPL-3.0-or-later 发布（[LICENSE](../LICENSE)）。各来源的许可关系：
+Comusic 整体以 AGPL-3.0-or-later 发布（[LICENSE](../LICENSE)）。各来源的许可关系：
 
 - Kumone（LGPL-3.0）：LGPL-3.0 允许改按 GPL / AGPL 分发，原文保留在 [Kumone-LGPL-3.0.txt](Kumone-LGPL-3.0.txt)。
 - MeloX（GPL-3.0-only）：改编文件保持 GPL-3.0-only 并带 SPDX 文件头，全文见 [COPYING](../COPYING)；GPL-3.0 第 13 条允许与 AGPL-3.0 代码组合。

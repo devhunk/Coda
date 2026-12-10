@@ -4,5 +4,7 @@
 
 #include "Shared.xcconfig"
 
+COMUSIC_APS_ENVIRONMENT = production
+
 // No additional release-specific overrides needed
 // All release settings use Xcode project defaults

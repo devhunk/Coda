@@ -13,12 +13,12 @@
 
 ## 1. 支持范围与判断方式
 
-- iPhone 与 iPad 共用 `CodaIOS` 应用、`IOSMainWindow` 入口及 `CodaCore`，最低系统要求均为 16.0。
+- iPhone 与 iPad 共用 `ComusicIOS` 应用、`IOSMainWindow` 入口及 `ComusicCore`，最低系统要求均为 16.0。
 - 设备差异主要通过 `UIDevice.current.userInterfaceIdiom` 判断；系统差异主要通过 `#available(iOS …)` 判断。这些 iOS 可用性判断也用于 iPadOS。
 - 播放器只有一套当前界面。竖向与横向布局是同一页面的响应式适配，没有供用户切换的经典、沉浸、简洁或黑胶模式。
 - 部分新效果同时受编译器版本限制：原生 iPhone 26 标签栏与 `compatGlass` 的新玻璃效果要求 Swift 编译器 ≥ 6.2。
 
-依据包括[共享构建配置](../../Sources/iOS&iPadOS/Config/Shared.xcconfig)、[根 Swift 包](../../Package.swift)、[iOS 工程配置](../../ios/project.yml)和[应用入口](../../Sources/iOS&iPadOS/CodaIOSApp.swift)。
+依据包括[共享构建配置](../../Sources/iOS&iPadOS/Config/Shared.xcconfig)、[根 Swift 包](../../Package.swift)、[iOS 工程配置](../../ios/project.yml)和[应用入口](../../Sources/iOS&iPadOS/ComusicIOSApp.swift)。
 
 ## 2. iPhone 与 iPad 的设备差异
 
@@ -41,7 +41,7 @@
 
 侧栏固定常驻、强制 `.regular` 是当前工作区的真实实现。因此，不能仅凭代码中仍保留的 `.compact` 判断，就认为 iPad 窄窗口一定切换成手机导航；列表列数和部分页头仍会按内容宽度收缩。
 
-依据：[IOSMainWindow](../../Sources/Coda/Features/IOSMainWindow.swift)、[MainWindow](../../Sources/Coda/Features/MainWindow.swift)、[SidebarView](../../Sources/Coda/Features/SidebarView.swift)、[Navigation](../../Sources/Coda/Features/Navigation.swift)、[导航栏处理](../../Sources/Coda/Features/Shared/AppNavigationBarBackground.swift)、[列表与页头布局](../../Sources/Coda/Features/Shared/TrackListScrollView.swift)、[搜索](../../Sources/Coda/Features/Pages/SearchView.swift)、[设置](../../Sources/Coda/Features/Pages/SettingsView.swift)、[封面背景](../../Sources/Coda/Features/Detail/DetailArtworkBackground.swift)、[漫游](../../Sources/Coda/Features/Pages/FMView.swift)。
+依据：[IOSMainWindow](../../Sources/Comusic/Features/IOSMainWindow.swift)、[MainWindow](../../Sources/Comusic/Features/MainWindow.swift)、[SidebarView](../../Sources/Comusic/Features/SidebarView.swift)、[Navigation](../../Sources/Comusic/Features/Navigation.swift)、[导航栏处理](../../Sources/Comusic/Features/Shared/AppNavigationBarBackground.swift)、[列表与页头布局](../../Sources/Comusic/Features/Shared/TrackListScrollView.swift)、[搜索](../../Sources/Comusic/Features/Pages/SearchView.swift)、[设置](../../Sources/Comusic/Features/Pages/SettingsView.swift)、[封面背景](../../Sources/Comusic/Features/Detail/DetailArtworkBackground.swift)、[漫游](../../Sources/Comusic/Features/Pages/FMView.swift)。
 
 ## 3. 系统版本差异矩阵
 
@@ -62,7 +62,7 @@
 - **16.4 检查当前没有独立效果**：`systemNowPlayingPresentation` 内虽有 `#available(iOS 16.4, *)`，但当前只由 ≥18 的 zoom 根容器调用，因此 16.4–17 不会因此启用该透明系统呈现。
 - 现有扫描未发现专门针对 16.6、26.7、27 或具体补丁版本的独立运行时分支。26.7 会命中 ≥26 条件；未来版本是否正常仍需实际验证。
 
-依据：[入口与转场](../../Sources/Coda/Features/IOSMainWindow.swift)、[旧底栏滚动观察](../../Sources/Coda/Features/Shared/LegacyTabScrollObserver.swift)、[主滚动容器](../../Sources/Coda/Features/Shared/ScenePreservingScrollView.swift)、[歌词滚动识别](../../Sources/Coda/Features/Player/LyricsScrollTracking.swift)、[歌词绘制](../../Sources/Coda/Features/Player/LyricText.swift)、[兼容修饰器](../../Sources/Coda/DesignSystem/Theme.swift)。
+依据：[入口与转场](../../Sources/Comusic/Features/IOSMainWindow.swift)、[旧底栏滚动观察](../../Sources/Comusic/Features/Shared/LegacyTabScrollObserver.swift)、[主滚动容器](../../Sources/Comusic/Features/Shared/ScenePreservingScrollView.swift)、[歌词滚动识别](../../Sources/Comusic/Features/Player/LyricsScrollTracking.swift)、[歌词绘制](../../Sources/Comusic/Features/Player/LyricText.swift)、[兼容修饰器](../../Sources/Comusic/DesignSystem/Theme.swift)。
 
 ## 4. 播放器内部的响应式差异
 
@@ -82,7 +82,7 @@
 
 歌词、评论、队列与添加歌单复用同一内容面板实现；设备/方向变化主要调整排布、尺寸和呈现机制。
 
-依据：[NowPlayingView](../../Sources/Coda/Features/Player/NowPlayingView.swift)、[NowPlayingPresentation](../../Sources/Coda/Features/Player/NowPlayingPresentation.swift)。
+依据：[NowPlayingView](../../Sources/Comusic/Features/Player/NowPlayingView.swift)、[NowPlayingPresentation](../../Sources/Comusic/Features/Player/NowPlayingPresentation.swift)。
 
 ## 5. 播放功能与需要留意的实现差异
 
@@ -91,7 +91,7 @@
 - AutoMix 设置为 macOS 范围，并不是升级 iPhone/iPad 系统版本即可获得的功能。
 - CarPlay 是否写入能力配置取决于可选构建覆盖文件和授权配置，不应把它归为 16/17/18/26 自动开启的功能。本清单不据此推断设备实际支持情况。
 
-依据：[iOS 播放服务](../../Sources/Coda/Core/Player/PlayerServiceIOS.swift)、[播放器音量控件](../../Sources/Coda/Features/Player/NowPlayingView.swift)、[设置](../../Sources/Coda/Features/Pages/SettingsView.swift)、[Package](../../Package.swift)、[可选能力覆盖](../../Sources/iOS&iPadOS/Config/Shared.xcconfig)。
+依据：[iOS 播放服务](../../Sources/Comusic/Core/Player/PlayerServiceIOS.swift)、[播放器音量控件](../../Sources/Comusic/Features/Player/NowPlayingView.swift)、[设置](../../Sources/Comusic/Features/Pages/SettingsView.swift)、[Package](../../Package.swift)、[可选能力覆盖](../../Sources/iOS&iPadOS/Config/Shared.xcconfig)。
 
 ## 6. 系统版本号与应用版本号不能混用
 

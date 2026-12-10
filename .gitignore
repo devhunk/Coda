@@ -21,7 +21,7 @@ Icon?
 build/
 dist/
 DerivedData/
-Coda-Package*/
+Comusic-Package*/
 *.xcarchive
 *.ipa
 *.app

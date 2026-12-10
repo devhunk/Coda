@@ -1,0 +1,1196 @@
+import AVFoundation
+import Combine
+import ComusicMusicKit
+import Foundation
+import ImageIO
+import MediaPlayer
+import Network
+import WatchKit
+
+/// Explicit network reachability classification for adaptive audio quality on watchOS.
+enum WatchNetworkState: String, Equatable, Sendable {
+    case offline
+    case cellular
+    case wifi
+    case other
+
+    var isReachable: Bool { self != .offline }
+
+    init(path: NWPath) {
+        guard path.status == .satisfied else {
+            self = .offline
+            return
+        }
+        if path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) {
+            self = .wifi
+        } else if path.usesInterfaceType(.cellular) {
+            self = .cellular
+        } else {
+            self = .other
+        }
+    }
+}
+
+/// Explicitly distinguishes temporary Qishui hard-link leases from persistent
+/// offline files so releasing playback NEVER deletes an offline track.
+enum TrackLease {
+    case qishuiTemp(URL)
+    case offline(OfflinePlaybackLease)
+    case none
+}
+
+/// Safe Qishui temp-file lease management. Only `watch-playback-<UUID>.m4a`
+/// files inside `QishuiAudio.directory` may ever be unlinked by playback.
+enum WatchQishuiLeasePolicy {
+    static let leasePrefix = "watch-playback-"
+
+    static func isTempLeaseURL(_ url: URL, directory: URL = QishuiAudio.directory) -> Bool {
+        let file = url.standardizedFileURL
+        let name = file.deletingPathExtension().lastPathComponent
+        return url.isFileURL
+            && file.pathExtension == "m4a"
+            && file.deletingLastPathComponent() == directory.standardizedFileURL
+            && name.hasPrefix(leasePrefix)
+            && UUID(uuidString: String(name.dropFirst(leasePrefix.count))) != nil
+    }
+
+    static func makeTempLeaseURL(directory: URL = QishuiAudio.directory) -> URL {
+        directory
+            .appendingPathComponent(leasePrefix + UUID().uuidString)
+            .appendingPathExtension("m4a")
+    }
+
+    /// Removes ONLY temp `watch-playback-<UUID>.m4a` leases and 64-hex decrypted temp
+    /// files inside `QishuiAudio.directory`. Never touches `Application Support/WatchOffline/`.
+    static func cleanStaleTempLeases(in directory: URL = QishuiAudio.directory) {
+        let manager = FileManager.default
+        let standardizedDir = directory.standardizedFileURL
+        guard let entries = try? manager.contentsOfDirectory(
+            at: standardizedDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsSubdirectoryDescendants]
+        ) else { return }
+
+        for entry in entries {
+            if isTempLeaseURL(entry, directory: standardizedDir) || QishuiAudio.localURL(entry) != nil {
+                try? manager.removeItem(at: entry)
+            }
+        }
+    }
+}
+
+/// Optional delegate allowing `WatchPlaybackCoordinator` to route hardware /
+/// AirPods / Now Playing remote commands to either local or remote iPhone engine.
+@MainActor
+protocol WatchSystemRemoteCommandDelegate: AnyObject {
+    func handleRemotePlay()
+    func handleRemotePause()
+    func handleRemoteTogglePlayPause()
+    func handleRemoteNext()
+    func handleRemotePrevious()
+    func handleRemoteSeek(to seconds: TimeInterval)
+}
+
+enum WatchLocalPlaybackError: LocalizedError {
+    case offlineUnavailable
+    case cellularStreamingDisabled
+    case unplayable(String?)
+
+    var errorDescription: String? {
+        switch self {
+        case .offlineUnavailable:
+            return "当前离线且未缓存此歌曲"
+        case .cellularStreamingDisabled:
+            return "已关闭蜂窝网络播放"
+        case .unplayable(let reason):
+            return reason?.isEmpty == false ? reason : "音频暂时无法播放"
+        }
+    }
+}
+
+/// Standalone watchOS playback engine built on `AVQueuePlayer` with:
+/// - 4-tier source resolution (Offline -> Official network-aware -> 5-platform Unblock -> iPhone Custom Unblock proxy)
+/// - Qishui encrypted audio lease isolation (`TrackLease`)
+/// - Seamless next-track preloading via `AVQueuePlayer`
+/// - Repeat / shuffle modes, `AVAudioSession`, `MPNowPlayingInfoCenter`, `MPRemoteCommandCenter`
+/// - Local and NetEase playback history reporting
+@MainActor
+final class WatchLocalPlayer: ObservableObject, WatchPlaybackEngine {
+    private struct ResolvedPlaybackItem {
+        let url: URL
+        let lease: TrackLease
+        let isOffline: Bool
+        let quality: AudioQuality?
+        let bitrate: Int?
+        let sourceName: String?
+    }
+
+    private struct QishuiPrepKey: Hashable {
+        let trackID: String
+        let quality: AudioQuality
+    }
+
+    @Published private(set) var queue: [Track] = []
+    @Published private(set) var orderedQueue: [Track] = []
+    @Published private(set) var currentIndex: Int?
+    @Published private(set) var elapsed: TimeInterval = 0
+    @Published private(set) var duration: TimeInterval = 0
+    @Published private(set) var wantsPlayback = false
+    @Published private(set) var isBuffering = false
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var repeatMode: RepeatMode = .off
+    @Published private(set) var isShuffleEnabled = false
+    @Published private(set) var networkState: WatchNetworkState = .other
+    @Published private(set) var currentTrackIsOffline = false
+    @Published private(set) var resolvedQuality: AudioQuality?
+    @Published private(set) var resolvedSourceName: String?
+    @Published private(set) var currentArtwork: MPMediaItemArtwork?
+
+    var currentTrack: Track? {
+        guard let currentIndex, queue.indices.contains(currentIndex) else { return nil }
+        return queue[currentIndex]
+    }
+
+    var canAdvance: Bool {
+        nextTrackIndex(after: currentIndex, automatic: false) != nil
+    }
+
+    var canGoBack: Bool {
+        guard let currentIndex else { return false }
+        return currentIndex > 0 || elapsed > 0 || (repeatMode == .all && queue.count > 1)
+    }
+
+    /// When false, `WatchLocalPlayer` yields `MPNowPlayingInfoCenter` ownership
+    /// (e.g., while `WatchPlaybackCoordinator` is controlling iPhone remotely).
+    var managesNowPlayingInfo = true
+
+    /// Delegate for AirPods / system Now Playing commands so coordinator can
+    /// route commands to whichever player is active.
+    weak var remoteCommandDelegate: (any WatchSystemRemoteCommandDelegate)?
+
+    /// Quality policy override; defaults to reading `WatchOfflineManager.shared.config.qualityPolicy`.
+    var qualityPolicyProvider: () -> WatchNetworkQualityPolicy = {
+        WatchOfflineManager.shared.config.qualityPolicy
+    }
+
+    /// Optional callback invoked when `currentTrack` changes.
+    var onTrackDidChange: ((Track?) -> Void)?
+
+    private static var didCleanLaunchTempLeases = false
+
+    private let player = AVQueuePlayer()
+    private let network = NWPathMonitor()
+    private let audioSession = AVAudioSession.sharedInstance()
+    private let nowPlaying = MPNowPlayingInfoCenter.default()
+    private let remoteCommands = MPRemoteCommandCenter.shared()
+    private let localHistoryRecorder = LocalHistoryRecorder()
+    private let neteaseHistoryReporter = PlaybackHistoryReporter()
+
+    private var selectedItem: AVPlayerItem?
+    private var preloadedItem: AVPlayerItem?
+    private var preloadedTrackIndex: Int?
+    private var retainedLeases: [ObjectIdentifier: TrackLease] = [:]
+    private var itemMetadata: [ObjectIdentifier: (isOffline: Bool, quality: AudioQuality?, sourceName: String?)] = [:]
+    private var qishuiPreparing: [QishuiPrepKey: Int] = [:]
+
+    private var loadTask: Task<Void, Never>?
+    private var preloadTask: Task<Void, Never>?
+    private var itemObserver: NSKeyValueObservation?
+    private var playerObservers: [NSKeyValueObservation] = []
+    private var notifications: [NSObjectProtocol] = []
+    private var tickObserver: Any?
+    private var remoteTargets: [(MPRemoteCommand, Any)] = []
+
+    private var loadGeneration = UUID()
+    private var didRetry = false
+    private var isFinished = false
+    private var resumeAfterInterruption = false
+    private var audioSessionActive = false
+    private var waitingForNetwork = false
+    private var activeNeteaseSession: PlaybackHistoryReporter.Session?
+    private var playSource: PlaySource = .none
+
+    init() {
+        if !Self.didCleanLaunchTempLeases {
+            Self.didCleanLaunchTempLeases = true
+            WatchQishuiLeasePolicy.cleanStaleTempLeases()
+        }
+
+        player.actionAtItemEnd = .advance
+        player.automaticallyWaitsToMinimizeStalling = true
+        watchPlayer()
+        registerRemoteCommands()
+        updateRemoteCommands()
+
+        network.pathUpdateHandler = { [weak self] path in
+            let state = WatchNetworkState(path: path)
+            Task { @MainActor in
+                guard let self else { return }
+                self.networkState = state
+                if state.isReachable, self.waitingForNetwork {
+                    self.waitingForNetwork = false
+                    self.resume()
+                }
+            }
+        }
+        network.start(queue: DispatchQueue(label: "ComusicWatch.LocalPlayer.NetworkPath"))
+    }
+
+    deinit {
+        network.cancel()
+        loadTask?.cancel()
+        preloadTask?.cancel()
+        if let tickObserver { player.removeTimeObserver(tickObserver) }
+        notifications.forEach(NotificationCenter.default.removeObserver)
+        for (command, target) in remoteTargets { command.removeTarget(target) }
+    }
+
+    // MARK: - WatchPlaybackEngine
+
+    func play(_ tracks: [Track], startingAt index: Int = 0) {
+        play(tracks, startingAt: index, position: 0, autoplay: true, source: .none)
+    }
+
+    func play(
+        _ tracks: [Track],
+        startingAt index: Int = 0,
+        position: TimeInterval = 0,
+        autoplay: Bool = true,
+        source: PlaySource = .none
+    ) {
+        guard tracks.indices.contains(index) else { return }
+        finishActiveReporting(completed: false)
+        tracks.forEach { PlatformMusicAPI.shared.restore($0) }
+        playSource = source
+        orderedQueue = tracks
+
+        let startIndex: Int
+        if isShuffleEnabled, tracks.count > 1 {
+            let chosen = tracks[index]
+            var rest = tracks
+            rest.remove(at: index)
+            rest.shuffle()
+            queue = [chosen] + rest
+            startIndex = 0
+        } else {
+            queue = tracks
+            startIndex = index
+        }
+
+        currentIndex = nil
+        loadTrack(at: startIndex, position: max(0, position), retry: false, autoplay: autoplay)
+    }
+
+    func togglePlayback() {
+        if wantsPlayback { pause() }
+        else { resume() }
+    }
+
+    func resume() {
+        waitingForNetwork = false
+        guard !wantsPlayback, let index = currentIndex else { return }
+        if isFinished || errorMessage != nil {
+            loadTrack(at: index, position: isFinished ? 0 : elapsed, retry: false, autoplay: true)
+            return
+        }
+        wantsPlayback = true
+        if let selectedItem {
+            if audioSessionActive {
+                player.play()
+                preloadNext()
+            } else {
+                activateAndResume(item: selectedItem)
+            }
+        } else {
+            loadTrack(at: index, position: elapsed, retry: false, autoplay: true)
+            return
+        }
+        updateBuffering()
+        updateNowPlaying()
+    }
+
+    func pause() {
+        waitingForNetwork = false
+        resumeAfterInterruption = false
+        wantsPlayback = false
+        player.pause()
+        localHistoryRecorder.discontinuity()
+        updateBuffering()
+        updateNowPlaying()
+    }
+
+    func stop() {
+        finishActiveReporting(completed: false)
+        loadGeneration = UUID()
+        loadTask?.cancel()
+        discardItems()
+        currentIndex = nil
+        queue = []
+        orderedQueue = []
+        elapsed = 0
+        duration = 0
+        errorMessage = nil
+        currentTrackIsOffline = false
+        resolvedQuality = nil
+        resolvedSourceName = nil
+        currentArtwork = nil
+        pause()
+        deactivateAudioSession()
+        onTrackDidChange?(nil)
+    }
+
+    func next() {
+        guard let nextIndex = nextTrackIndex(after: currentIndex, automatic: false) else { return }
+        finishActiveReporting(completed: false)
+        if let preloadedItem, preloadedTrackIndex == nextIndex,
+           wantsPlayback, player.currentItem === selectedItem {
+            player.advanceToNextItem()
+            if player.currentItem === preloadedItem {
+                didSwitch(to: preloadedItem)
+                return
+            }
+        }
+        loadTrack(at: nextIndex, position: 0, retry: false, autoplay: true)
+    }
+
+    func previous() {
+        guard let index = currentIndex else { return }
+        if elapsed > 3 {
+            seek(to: 0)
+            return
+        }
+        if index > 0 {
+            finishActiveReporting(completed: false)
+            loadTrack(at: index - 1, position: 0, retry: false, autoplay: true)
+        } else if repeatMode == .all, queue.count > 1 {
+            finishActiveReporting(completed: false)
+            loadTrack(at: queue.count - 1, position: 0, retry: false, autoplay: true)
+        } else {
+            seek(to: 0)
+        }
+    }
+
+    func jump(to index: Int) {
+        guard queue.indices.contains(index) else { return }
+        if index == currentIndex {
+            resume()
+        } else {
+            finishActiveReporting(completed: false)
+            loadTrack(at: index, position: 0, retry: false, autoplay: true)
+        }
+    }
+
+    func seek(to seconds: TimeInterval) {
+        guard seconds.isFinite, let index = currentIndex else { return }
+        let maxDuration = duration > 0 ? duration : (currentTrack?.duration ?? 0)
+        let position = maxDuration > 0 ? min(max(seconds, 0), maxDuration) : max(seconds, 0)
+        if isFinished {
+            loadTrack(at: index, position: position, retry: false, autoplay: false)
+            return
+        }
+        guard let item = selectedItem, player.currentItem === item else {
+            elapsed = position
+            return
+        }
+        elapsed = position
+        localHistoryRecorder.discontinuity()
+        player.seek(to: CMTime(seconds: position, preferredTimescale: 600))
+        updateNowPlaying()
+    }
+
+    // MARK: - Repeat, Shuffle & Artwork
+
+    func cycleRepeatMode() {
+        setRepeatMode(repeatMode.next)
+    }
+
+    func setRepeatMode(_ mode: RepeatMode) {
+        guard repeatMode != mode else { return }
+        repeatMode = mode
+        refreshPreloadForQueueChange()
+        updateRemoteCommands()
+    }
+
+    func toggleShuffle() {
+        setShuffle(!isShuffleEnabled)
+    }
+
+    func setShuffle(_ enabled: Bool) {
+        guard isShuffleEnabled != enabled else { return }
+        isShuffleEnabled = enabled
+        guard !queue.isEmpty else { return }
+
+        let activeTrack = currentTrack
+        if enabled {
+            if let activeTrack {
+                var others = orderedQueue.filter { $0.id != activeTrack.id }
+                others.shuffle()
+                queue = [activeTrack] + others
+                currentIndex = 0
+            } else {
+                queue = orderedQueue.shuffled()
+            }
+        } else {
+            queue = orderedQueue
+            if let activeTrack {
+                currentIndex = queue.firstIndex(where: { $0.id == activeTrack.id })
+            }
+        }
+        refreshPreloadForQueueChange()
+        updateRemoteCommands()
+    }
+
+    /// Updates `MPNowPlayingInfoCenter` artwork image provided by `WatchPlaybackCoordinator`.
+    func setArtworkImage(_ cgImage: CGImage?) {
+        guard let cgImage else {
+            currentArtwork = nil
+            updateNowPlaying()
+            return
+        }
+        let uiImage = UIImage(cgImage: cgImage)
+        currentArtwork = MPMediaItemArtwork(boundsSize: uiImage.size) { _ in uiImage }
+        updateNowPlaying()
+    }
+
+    func refreshNowPlayingInfo() {
+        updateNowPlaying()
+    }
+
+    // MARK: - 4-Tier Audio Source Resolution
+
+    private func resolveAudio(for track: Track, isPreload: Bool) async throws -> ResolvedPlaybackItem {
+        // Tier 1: Local offline file via WatchOfflineManager (works offline, zero network).
+        if let offlineLease = await WatchOfflineManager.shared.acquireOfflinePlayback(for: track) {
+            return ResolvedPlaybackItem(
+                url: offlineLease.url,
+                lease: .offline(offlineLease),
+                isOffline: true,
+                quality: AudioQuality(rawValue: offlineLease.descriptor.identity.quality),
+                bitrate: nil,
+                sourceName: "离线缓存"
+            )
+        }
+
+        let policy = qualityPolicyProvider()
+        guard networkState.isReachable else {
+            throw WatchLocalPlaybackError.offlineUnavailable
+        }
+        if networkState == .cellular, !policy.allowCellularStreaming {
+            throw WatchLocalPlaybackError.cellularStreamingDisabled
+        }
+
+        let requestedQuality: AudioQuality = (networkState == .cellular)
+            ? policy.cellularQuality
+            : policy.wifiQuality
+
+        if track.provider != .netease {
+            PlatformMusicAPI.shared.restore(track)
+        }
+
+        var officialError: Error?
+
+        // Tier 2: Official platform stream with network-aware quality.
+        do {
+            if let official = try await resolveOfficialStream(for: track, quality: requestedQuality) {
+                return official
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            officialError = error
+        }
+
+        // Tier 3: Cross-platform official unblock (5 platforms via UnblockResolver).
+        let resolution = await UnblockResolver.resolve(
+            track,
+            quality: requestedQuality,
+            purpose: isPreload ? .prefetch : .playback,
+            platformOrder: ComusicMusicKitHooks.platformOrderProvider()
+        )
+        try Task.checkCancellation()
+
+        if let source = resolution.source {
+            if let localQishui = QishuiAudio.localURL(source.url) {
+                let leaseURL = try createQishuiTempLease(from: localQishui)
+                return ResolvedPlaybackItem(
+                    url: leaseURL,
+                    lease: .qishuiTemp(leaseURL),
+                    isOffline: false,
+                    quality: source.quality ?? requestedQuality,
+                    bitrate: source.bitrate,
+                    sourceName: source.displayName
+                )
+            }
+            if isAllowedRemotePlaybackURL(source.url) {
+                return ResolvedPlaybackItem(
+                    url: source.url,
+                    lease: .none,
+                    isOffline: false,
+                    quality: source.quality ?? requestedQuality,
+                    bitrate: source.bitrate,
+                    sourceName: source.displayName
+                )
+            }
+        }
+
+        // Tier 4: Optional iPhone online proxy custom-unblock when Watch is reachable to iPhone.
+        if !isPreload, WatchCompanionClient.shared.isReachable {
+            if let proxy = try? await WatchCompanionClient.shared.requestCustomUnblock(
+                for: track,
+                quality: requestedQuality
+            ), let url = proxy.streamURL, isAllowedRemotePlaybackURL(url) {
+                return ResolvedPlaybackItem(
+                    url: url,
+                    lease: .none,
+                    isOffline: false,
+                    quality: proxy.quality ?? requestedQuality,
+                    bitrate: proxy.bitrate,
+                    sourceName: proxy.sourceName ?? "iPhone 代理音源"
+                )
+            }
+        }
+
+        let reason = resolution.failures.first?.reason
+            ?? officialError.map(PlaybackFailure.describe)
+        throw WatchLocalPlaybackError.unplayable(reason)
+    }
+
+    private func resolveOfficialStream(for track: Track, quality: AudioQuality) async throws -> ResolvedPlaybackItem? {
+        let provider = track.provider
+        guard MusicProvider.hasLiveSession(provider) || provider == .bodian else { return nil }
+
+        switch provider {
+        case .qishui:
+            return try await resolveQishuiOfficialStream(for: track, quality: quality)
+
+        case .netease:
+            let data = try await MusicProviderContext.scope(.netease) {
+                try await NeteaseAPI.preferredSongURL(id: track.id, quality: quality, alwaysHighest: false)
+            }
+            guard let data,
+                  data.freeTrialInfo == nil,
+                  data.code == nil || data.code == 200,
+                  let address = data.url,
+                  let url = track.remotePlaybackURL(address) else {
+                return nil
+            }
+            return ResolvedPlaybackItem(
+                url: url,
+                lease: .none,
+                isOffline: false,
+                quality: data.resolvedAudioQuality ?? quality,
+                bitrate: data.br > 0 ? data.br : nil,
+                sourceName: provider.name
+            )
+
+        case .qq, .kugou, .bodian:
+            let data = try await MusicProviderContext.scope(provider) {
+                try await PlatformMusicAPI.shared.songURLs(ids: [track.id], level: quality.rawValue).first
+            }
+            guard let data,
+                  data.freeTrialInfo == nil,
+                  data.code == nil || data.code == 200,
+                  let address = data.url,
+                  let url = track.remotePlaybackURL(address) else {
+                return nil
+            }
+            return ResolvedPlaybackItem(
+                url: url,
+                lease: .none,
+                isOffline: false,
+                quality: data.resolvedAudioQuality ?? quality,
+                bitrate: data.br > 0 ? data.br : nil,
+                sourceName: provider.name
+            )
+        }
+    }
+
+    private func resolveQishuiOfficialStream(for track: Track, quality: AudioQuality) async throws -> ResolvedPlaybackItem? {
+        guard let trackID = track.platformSong?.qishui?.trackID, !trackID.isEmpty else { return nil }
+        let api = QishuiMusicAPI.shared
+        guard api.isLoggedIn else { return nil }
+
+        let prepKey = QishuiPrepKey(trackID: trackID, quality: quality)
+        qishuiPreparing[prepKey, default: 0] += 1
+        defer {
+            let remaining = qishuiPreparing[prepKey, default: 1] - 1
+            if remaining <= 0 {
+                qishuiPreparing.removeValue(forKey: prepKey)
+                api.discardWatchPreparation(trackID: trackID, quality: quality)
+            } else {
+                qishuiPreparing[prepKey] = remaining
+            }
+        }
+
+        let resource = try await api.playback(trackID: trackID, quality: quality)
+        if let rawURL = URL(string: resource.url), let local = QishuiAudio.localURL(rawURL) {
+            let leaseURL = try createQishuiTempLease(from: local)
+            return ResolvedPlaybackItem(
+                url: leaseURL,
+                lease: .qishuiTemp(leaseURL),
+                isOffline: false,
+                quality: resource.level,
+                bitrate: resource.bitrate,
+                sourceName: MusicProvider.qishui.name
+            )
+        }
+
+        guard let remoteURL = track.remotePlaybackURL(resource.url) else { return nil }
+        return ResolvedPlaybackItem(
+            url: remoteURL,
+            lease: .none,
+            isOffline: false,
+            quality: resource.level,
+            bitrate: resource.bitrate,
+            sourceName: MusicProvider.qishui.name
+        )
+    }
+
+    private func createQishuiTempLease(from decryptedFile: URL) throws -> URL {
+        let leaseURL = WatchQishuiLeasePolicy.makeTempLeaseURL()
+        try FileManager.default.createDirectory(
+            at: QishuiAudio.directory,
+            withIntermediateDirectories: true
+        )
+        try FileManager.default.linkItem(at: decryptedFile, to: leaseURL)
+        return leaseURL
+    }
+
+    private func isAllowedRemotePlaybackURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              url.host != nil else { return false }
+        return true
+    }
+
+    // MARK: - Track Loading & Preloading
+
+    private func loadTrack(at index: Int, position: TimeInterval, retry: Bool, autoplay: Bool) {
+        loadTask?.cancel()
+        let generation = UUID()
+        loadGeneration = generation
+        waitingForNetwork = false
+        didRetry = retry
+        isFinished = false
+        errorMessage = nil
+        wantsPlayback = autoplay
+        discardItems()
+
+        currentIndex = index
+        let track = queue[index]
+        elapsed = position
+        duration = track.duration > 0 ? track.duration : 0
+        currentTrackIsOffline = WatchOfflineManager.shared.isOffline(track)
+        resolvedQuality = nil
+        resolvedSourceName = nil
+
+        onTrackDidChange?(track)
+        updateBuffering()
+        updateNowPlaying()
+
+        loadTask = Task { [weak self] in
+            guard let self else { return }
+            var unclaimedLease: TrackLease?
+            defer {
+                if let unclaimedLease { self.releaseLease(unclaimedLease) }
+            }
+
+            do {
+                let resolved = try await self.resolveAudio(for: track, isPreload: false)
+                unclaimedLease = resolved.lease
+                guard self.loadGeneration == generation, !Task.isCancelled else { return }
+
+                if self.wantsPlayback {
+                    try await self.activateAudioSession()
+                }
+                guard self.loadGeneration == generation, !Task.isCancelled else { return }
+
+                let item = AVPlayerItem(url: resolved.url)
+                let identifier = ObjectIdentifier(item)
+                self.retainedLeases[identifier] = resolved.lease
+                self.itemMetadata[identifier] = (resolved.isOffline, resolved.quality, resolved.sourceName)
+                unclaimedLease = nil
+
+                self.selectedItem = item
+                self.currentTrackIsOffline = resolved.isOffline
+                self.resolvedQuality = resolved.quality
+                self.resolvedSourceName = resolved.sourceName
+
+                self.player.insert(item, after: nil)
+                self.observeStatus(of: item)
+                if position > 0 { self.seek(to: position) }
+
+                self.beginReporting(for: track, resolved: resolved)
+
+                if self.wantsPlayback {
+                    self.player.play()
+                    self.preloadNext()
+                }
+                self.updateBuffering()
+                self.updateNowPlaying()
+            } catch is CancellationError {
+                guard self.loadGeneration == generation, !Task.isCancelled else { return }
+                self.showFailure(nil)
+            } catch {
+                guard self.loadGeneration == generation, !Task.isCancelled else { return }
+                self.showFailure(error)
+            }
+        }
+    }
+
+    private func preloadNext() {
+        guard wantsPlayback,
+              player.timeControlStatus == .playing,
+              let selectedItem,
+              preloadedItem == nil,
+              let nextIndex = nextTrackIndex(after: currentIndex, automatic: true) else { return }
+
+        let generation = loadGeneration
+        let nextTrack = queue[nextIndex]
+        preloadTask?.cancel()
+        preloadTask = Task { [weak self] in
+            guard let self else { return }
+            var unclaimedLease: TrackLease?
+            defer {
+                if let unclaimedLease { self.releaseLease(unclaimedLease) }
+            }
+
+            do {
+                let resolved = try await self.resolveAudio(for: nextTrack, isPreload: true)
+                unclaimedLease = resolved.lease
+                guard self.loadGeneration == generation,
+                      !Task.isCancelled,
+                      self.selectedItem === selectedItem,
+                      self.player.currentItem === selectedItem else { return }
+
+                let item = AVPlayerItem(url: resolved.url)
+                guard self.player.canInsert(item, after: selectedItem) else { return }
+                let identifier = ObjectIdentifier(item)
+                self.retainedLeases[identifier] = resolved.lease
+                self.itemMetadata[identifier] = (resolved.isOffline, resolved.quality, resolved.sourceName)
+                unclaimedLease = nil
+
+                self.preloadedItem = item
+                self.preloadedTrackIndex = nextIndex
+                self.player.insert(item, after: selectedItem)
+            } catch {
+                // Will resolve fresh when the next track actually starts.
+            }
+        }
+    }
+
+    private func refreshPreloadForQueueChange() {
+        preloadTask?.cancel()
+        preloadTask = nil
+        if let preloadedItem {
+            player.remove(preloadedItem)
+            releaseItem(preloadedItem)
+            self.preloadedItem = nil
+            self.preloadedTrackIndex = nil
+        }
+        if wantsPlayback, player.timeControlStatus == .playing {
+            preloadNext()
+        }
+    }
+
+    private func nextTrackIndex(after index: Int?, automatic: Bool) -> Int? {
+        guard let index, !queue.isEmpty else { return nil }
+        if automatic && repeatMode == .one {
+            return index
+        }
+        if queue.indices.contains(index + 1) {
+            return index + 1
+        }
+        if repeatMode == .all, !queue.isEmpty {
+            return 0
+        }
+        return nil
+    }
+
+    // MARK: - Audio Session
+
+    private func activateAudioSession() async throws {
+        guard !audioSessionActive else { return }
+        try audioSession.setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+        try await audioSession.activate()
+        audioSessionActive = true
+    }
+
+    private func deactivateAudioSession() {
+        guard audioSessionActive else { return }
+        audioSessionActive = false
+        if #available(watchOS 27, *) {
+            audioSession.deactivate(options: [.notifyOthersOnDeactivation]) { _, _ in }
+        } else {
+            try? audioSession.setActive(false, options: [.notifyOthersOnDeactivation])
+        }
+    }
+
+    private func activateAndResume(item: AVPlayerItem) {
+        let generation = loadGeneration
+        loadTask?.cancel()
+        loadTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.activateAudioSession()
+                guard self.loadGeneration == generation,
+                      !Task.isCancelled,
+                      self.wantsPlayback,
+                      self.selectedItem === item else { return }
+                self.player.play()
+                self.preloadNext()
+                self.updateBuffering()
+            } catch {
+                guard self.loadGeneration == generation,
+                      !Task.isCancelled,
+                      self.wantsPlayback else { return }
+                self.showFailure(error)
+            }
+        }
+    }
+
+    // MARK: - Player Observers & Lifecycle
+
+    private func watchPlayer() {
+        playerObservers = [
+            player.observe(\.timeControlStatus, options: .new) { [weak self] _, _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.updateBuffering()
+                    self.updateNowPlaying()
+                    if self.player.timeControlStatus == .playing {
+                        self.preloadNext()
+                    }
+                }
+            },
+            player.observe(\.currentItem, options: .new) { [weak self] _, change in
+                guard let item = change.newValue ?? nil else { return }
+                Task { @MainActor in self?.didSwitch(to: item) }
+            }
+        ]
+
+        tickObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.updateProgress() }
+        }
+
+        let center = NotificationCenter.default
+        notifications = [
+            center.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] notification in
+                guard let item = notification.object as? AVPlayerItem else { return }
+                Task { @MainActor in self?.didFinish(item) }
+            },
+            center.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: nil, queue: .main) { [weak self] notification in
+                guard let item = notification.object as? AVPlayerItem else { return }
+                let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+                Task { @MainActor in self?.handleFailure(for: item, error: error) }
+            },
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: audioSession, queue: .main) { [weak self] notification in
+                let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                let options = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+                Task { @MainActor in self?.handleInterruption(type: type, options: options) }
+            },
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: audioSession, queue: .main) { [weak self] notification in
+                guard let reason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                      AVAudioSession.RouteChangeReason(rawValue: reason) == .oldDeviceUnavailable else { return }
+                Task { @MainActor in
+                    self?.audioSessionActive = false
+                    self?.pause()
+                }
+            },
+            center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: audioSession, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, let index = self.currentIndex else { return }
+                    self.audioSessionActive = false
+                    self.loadTrack(at: index, position: self.elapsed, retry: false, autoplay: self.wantsPlayback)
+                }
+            }
+        ]
+    }
+
+    private func observeStatus(of item: AVPlayerItem) {
+        itemObserver = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            Task { @MainActor in
+                guard let self, self.selectedItem === item else { return }
+                if item.status == .failed {
+                    self.handleFailure(for: item, error: item.error)
+                } else {
+                    self.updateProgress()
+                }
+            }
+        }
+    }
+
+    private func didSwitch(to item: AVPlayerItem) {
+        guard item === preloadedItem, let nextIndex = preloadedTrackIndex, queue.indices.contains(nextIndex) else { return }
+        finishActiveReporting(completed: true)
+        if let selectedItem { releaseItem(selectedItem) }
+
+        selectedItem = item
+        preloadedItem = nil
+        preloadedTrackIndex = nil
+        currentIndex = nextIndex
+
+        let track = queue[nextIndex]
+        elapsed = 0
+        duration = track.duration > 0 ? track.duration : 0
+        didRetry = false
+        loadGeneration = UUID()
+
+        if let meta = itemMetadata[ObjectIdentifier(item)] {
+            currentTrackIsOffline = meta.isOffline
+            resolvedQuality = meta.quality
+            resolvedSourceName = meta.sourceName
+        } else {
+            currentTrackIsOffline = WatchOfflineManager.shared.isOffline(track)
+            resolvedQuality = nil
+            resolvedSourceName = nil
+        }
+
+        beginReporting(
+            for: track,
+            resolved: ResolvedPlaybackItem(
+                url: URL(fileURLWithPath: "/dev/null"),
+                lease: .none,
+                isOffline: currentTrackIsOffline,
+                quality: resolvedQuality,
+                bitrate: nil,
+                sourceName: resolvedSourceName
+            )
+        )
+
+        observeStatus(of: item)
+        onTrackDidChange?(track)
+        updateBuffering()
+        updateNowPlaying()
+        preloadNext()
+    }
+
+    private func didFinish(_ item: AVPlayerItem) {
+        guard item === selectedItem else { return }
+        if preloadedItem != nil { return }
+        finishActiveReporting(completed: true)
+
+        if let nextIndex = nextTrackIndex(after: currentIndex, automatic: true), wantsPlayback {
+            loadTrack(at: nextIndex, position: 0, retry: false, autoplay: true)
+            return
+        }
+
+        releaseItem(item)
+        selectedItem = nil
+        itemObserver = nil
+        isFinished = true
+        wantsPlayback = false
+        deactivateAudioSession()
+        elapsed = duration
+        updateBuffering()
+        updateNowPlaying()
+    }
+
+    private func handleFailure(for item: AVPlayerItem, error: Error?) {
+        guard item === selectedItem, let index = currentIndex else { return }
+        if wantsPlayback, !didRetry {
+            loadTrack(at: index, position: elapsed, retry: true, autoplay: true)
+        } else {
+            showFailure(error)
+        }
+    }
+
+    private func handleInterruption(type: UInt?, options: UInt?) {
+        guard let type, let interruption = AVAudioSession.InterruptionType(rawValue: type) else { return }
+        switch interruption {
+        case .began:
+            let wasPlaying = wantsPlayback
+            audioSessionActive = false
+            pause()
+            resumeAfterInterruption = wasPlaying
+        case .ended:
+            let shouldResume = resumeAfterInterruption
+                && AVAudioSession.InterruptionOptions(rawValue: options ?? 0).contains(.shouldResume)
+            resumeAfterInterruption = false
+            if shouldResume { resume() }
+        @unknown default:
+            break
+        }
+    }
+
+    private func showFailure(_ error: Error?) {
+        let shouldWait = wantsPlayback && !networkState.isReachable
+        pause()
+        waitingForNetwork = shouldWait
+        errorMessage = shouldWait ? "等待网络恢复…" : error?.localizedDescription ?? "音频暂时无法播放"
+    }
+
+    // MARK: - Lease Cleanup (NEVER deletes offline files)
+
+    private func releaseLease(_ lease: TrackLease) {
+        switch lease {
+        case .qishuiTemp(let url):
+            guard WatchQishuiLeasePolicy.isTempLeaseURL(url) else { return }
+            try? FileManager.default.removeItem(at: url.standardizedFileURL)
+        case .offline(let offlineLease):
+            // NEVER unlink offline files; only release the in-memory DB retention lease.
+            Task { await WatchOfflineManager.shared.releaseOfflinePlayback(offlineLease) }
+        case .none:
+            break
+        }
+    }
+
+    private func releaseItem(_ item: AVPlayerItem) {
+        let id = ObjectIdentifier(item)
+        itemMetadata.removeValue(forKey: id)
+        if let lease = retainedLeases.removeValue(forKey: id) {
+            releaseLease(lease)
+        }
+    }
+
+    private func discardItems() {
+        preloadTask?.cancel()
+        preloadTask = nil
+        player.pause()
+        selectedItem = nil
+        preloadedItem = nil
+        preloadedTrackIndex = nil
+        itemObserver = nil
+        player.removeAllItems()
+        let leases = Array(retainedLeases.values)
+        retainedLeases.removeAll()
+        itemMetadata.removeAll()
+        leases.forEach(releaseLease)
+    }
+
+    // MARK: - Progress & History Reporting
+
+    private func updateProgress() {
+        guard let selectedItem, player.currentItem === selectedItem else { return }
+        let length = selectedItem.duration.seconds
+        let seconds = player.currentTime().seconds
+        if length.isFinite, length > 0, abs(duration - length) > 0.05 {
+            duration = length
+            updateNowPlaying()
+        }
+        if seconds.isFinite, seconds >= 0 {
+            elapsed = seconds
+            let isAdvancing = wantsPlayback && player.timeControlStatus == .playing && player.rate > 0
+            localHistoryRecorder.sample(position: seconds, advancing: isAdvancing)
+        }
+    }
+
+    private func updateBuffering() {
+        isBuffering = wantsPlayback && player.timeControlStatus != .playing
+    }
+
+    private func beginReporting(for track: Track, resolved: ResolvedPlaybackItem) {
+        localHistoryRecorder.begin(track)
+        if track.provider == .netease, track.id > 0 {
+            activeNeteaseSession = neteaseHistoryReporter.start(
+                trackID: track.id,
+                sourceID: playSource.sourceID,
+                duration: track.duration,
+                quality: resolved.quality?.rawValue,
+                fee: track.fee,
+                bitrate: resolved.bitrate
+            )
+        } else {
+            activeNeteaseSession = nil
+        }
+    }
+
+    private func finishActiveReporting(completed: Bool) {
+        localHistoryRecorder.finish()
+        if let session = activeNeteaseSession {
+            activeNeteaseSession = nil
+            neteaseHistoryReporter.finish(
+                session,
+                playbackTime: elapsed,
+                duration: duration,
+                completed: completed
+            )
+        }
+    }
+
+    // MARK: - MPNowPlayingInfoCenter & MPRemoteCommandCenter
+
+    private func updateNowPlaying() {
+        updateRemoteCommands()
+        guard managesNowPlayingInfo else { return }
+        guard let track = currentTrack else {
+            nowPlaying.nowPlayingInfo = nil
+            nowPlaying.playbackState = .stopped
+            return
+        }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: track.name,
+            MPMediaItemPropertyArtist: track.artistNames,
+            MPMediaItemPropertyAlbumTitle: track.album.name,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
+            MPNowPlayingInfoPropertyPlaybackRate: wantsPlayback ? Double(player.rate) : 0.0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue
+        ]
+        if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
+        if let currentArtwork { info[MPMediaItemPropertyArtwork] = currentArtwork }
+        nowPlaying.nowPlayingInfo = info
+        nowPlaying.playbackState = wantsPlayback ? .playing : .paused
+    }
+
+    private func updateRemoteCommands() {
+        let hasTrack = currentIndex != nil || remoteCommandDelegate != nil
+        remoteCommands.playCommand.isEnabled = hasTrack
+        remoteCommands.pauseCommand.isEnabled = hasTrack
+        remoteCommands.togglePlayPauseCommand.isEnabled = hasTrack
+        remoteCommands.previousTrackCommand.isEnabled = hasTrack
+        remoteCommands.nextTrackCommand.isEnabled = remoteCommandDelegate != nil ? true : canAdvance
+        remoteCommands.changePlaybackPositionCommand.isEnabled = duration > 0 || remoteCommandDelegate != nil
+    }
+
+    private func registerRemoteCommands() {
+        register(remoteCommands.playCommand) { player in
+            if let delegate = player.remoteCommandDelegate { delegate.handleRemotePlay() }
+            else { player.resume() }
+        }
+        register(remoteCommands.pauseCommand) { player in
+            if let delegate = player.remoteCommandDelegate { delegate.handleRemotePause() }
+            else { player.pause() }
+        }
+        register(remoteCommands.togglePlayPauseCommand) { player in
+            if let delegate = player.remoteCommandDelegate { delegate.handleRemoteTogglePlayPause() }
+            else { player.togglePlayback() }
+        }
+        register(remoteCommands.nextTrackCommand) { player in
+            if let delegate = player.remoteCommandDelegate { delegate.handleRemoteNext() }
+            else { player.next() }
+        }
+        register(remoteCommands.previousTrackCommand) { player in
+            if let delegate = player.remoteCommandDelegate { delegate.handleRemotePrevious() }
+            else { player.previous() }
+        }
+
+        let seekCommand = remoteCommands.changePlaybackPositionCommand
+        let seekTarget = seekCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            let position = event.positionTime
+            Task { @MainActor in
+                guard let self else { return }
+                if let delegate = self.remoteCommandDelegate {
+                    delegate.handleRemoteSeek(to: position)
+                } else {
+                    self.seek(to: position)
+                }
+            }
+            return .success
+        }
+        remoteTargets.append((seekCommand, seekTarget))
+    }
+
+    private func register(_ command: MPRemoteCommand, action: @escaping @MainActor (WatchLocalPlayer) -> Void) {
+        let target = command.addTarget { [weak self] _ in
+            Task { @MainActor in
+                if let self { action(self) }
+            }
+            return .success
+        }
+        remoteTargets.append((command, target))
+    }
+}

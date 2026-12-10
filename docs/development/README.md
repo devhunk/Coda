@@ -2,7 +2,7 @@
 
 [返回项目](../../README.md)
 
-- [Coda 迁移及命名对照](coda-migration.md)
+- [Comusic 迁移及命名对照](comusic-migration.md)
 - [工程目录说明](directory-guide.md)
 - [迁移验证与部署结果](validation.md)
 - [iOS / iPadOS 开发](../../ios/README.md)

@@ -98,21 +98,21 @@ jobs:
           ARCHES: ${{ inputs.macos_arches || 'arm64 x86_64' }}
           MARKETING_VERSION: ${{ steps.meta.outputs.version }}
           BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
-          CODA_SPARKLE_PUBLIC_ED_KEY: ${{ vars.CODA_SPARKLE_PUBLIC_ED_KEY }}
+          COMUSIC_SPARKLE_PUBLIC_ED_KEY: ${{ vars.COMUSIC_SPARKLE_PUBLIC_ED_KEY }}
         run: bash Scripts/build-app.sh release
 
       - name: Package macOS zip
         run: |
           mkdir -p dist
-          rm -f dist/Coda-macOS.zip
-          ditto -c -k --sequesterRsrc --keepParent ".build/app/Coda.app" "dist/Coda-macOS.zip"
-          ls -lh dist/Coda-macOS.zip
+          rm -f dist/Comusic-macOS.zip
+          ditto -c -k --sequesterRsrc --keepParent ".build/app/Comusic.app" "dist/Comusic-macOS.zip"
+          ls -lh dist/Comusic-macOS.zip
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v7
         with:
-          name: Coda-macOS
-          path: dist/Coda-macOS.zip
+          name: Comusic-macOS
+          path: dist/Comusic-macOS.zip
           retention-days: 14
           if-no-files-found: error
 
@@ -138,11 +138,11 @@ jobs:
         uses: actions/cache@v5
         with:
           path: build/DerivedData/SourcePackages
-          key: ${{ runner.os }}-xcode-spm-${{ hashFiles('Package.swift', 'ios/CodaIOS.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          key: ${{ runner.os }}-xcode-spm-${{ hashFiles('Package.swift', 'ios/ComusicIOS.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
           restore-keys: |
             ${{ runner.os }}-xcode-spm-
 
-      # Tests/CodaIOSCoreTests is built by the CodaIOSCoreTests scheme but was
+      # Tests/ComusicIOSCoreTests is built by the ComusicIOSCoreTests scheme but was
       # never executed anywhere: the job only archived an unsigned IPA. Run it on
       # a simulator before the archive so a broken unit test fails fast.
       #
@@ -182,15 +182,15 @@ jobs:
         env:
           MARKETING_VERSION: ${{ steps.meta.outputs.version }}
           BUILD_NUMBER: ${{ steps.meta.outputs.build_number }}
-          OUTPUT_IPA: dist/Coda-unsigned.ipa
-          ARCHIVE_PATH: build/Coda-unsigned.xcarchive
+          OUTPUT_IPA: dist/Comusic-unsigned.ipa
+          ARCHIVE_PATH: build/Comusic-unsigned.xcarchive
           DERIVED_DATA_PATH: build/DerivedData
         run: bash Scripts/build-ipa.sh Release
 
       - name: Upload iOS IPA artifact
         uses: actions/upload-artifact@v7
         with:
-          name: Coda-iOS-unsigned-ipa
-          path: dist/Coda-unsigned.ipa
+          name: Comusic-iOS-unsigned-ipa
+          path: dist/Comusic-unsigned.ipa
           retention-days: 14
           if-no-files-found: error
