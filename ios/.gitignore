@@ -60,3 +60,6 @@ fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
+
+# Generated from the latest commit by ci_scripts/ci_post_xcodebuild.sh
+TestFlight/
