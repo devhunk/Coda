@@ -20,9 +20,8 @@ struct WatchAggregatedSearchView: View {
 
     var body: some View {
         List {
-            // Direct on-wrist TextField (supports watchOS dictation, Scribble, and keyboard)
             Section {
-                TextField("听写或输入歌名、歌手", text: $inputText)
+                TextField("艺人、歌曲、歌词等", text: $inputText)
                     .submitLabel(.search)
                     .onSubmit {
                         submitSearch(inputText)
@@ -35,7 +34,7 @@ struct WatchAggregatedSearchView: View {
                         submitSearch(inputText)
                     } label: {
                         Label("搜索「\(inputText.trimmingCharacters(in: .whitespacesAndNewlines))」", systemImage: "magnifyingglass")
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(WatchAppleMusicTheme.accent)
                     }
                 }
             }
@@ -51,8 +50,13 @@ struct WatchAggregatedSearchView: View {
                 }
             }
         }
-        .navigationTitle("聚合搜索")
-        .searchable(text: $inputText, prompt: "搜歌名或歌手")
+        .navigationTitle("搜索")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                WatchNowPlayingToolbarButton()
+            }
+        }
+        .searchable(text: $inputText, prompt: "艺人、歌曲")
         .onSubmit(of: .search) {
             submitSearch(inputText)
         }
@@ -77,7 +81,7 @@ struct WatchAggregatedSearchView: View {
 
     private var historyChipsSection: some View {
         Section {
-            WatchKeywordChipsGrid(keywords: Array(catalog.searchHistory.prefix(8)), tint: .orange) { keyword in
+            WatchKeywordChipsGrid(keywords: Array(catalog.searchHistory.prefix(8)), isHighlighted: true) { keyword in
                 hapticTrigger += 1
                 inputText = keyword
                 submitSearch(keyword)
@@ -85,13 +89,13 @@ struct WatchAggregatedSearchView: View {
             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
             .listRowBackground(Color.clear)
 
-            Button("清空历史记录", role: .destructive) {
+            Button("清空搜索历史", role: .destructive) {
                 hapticTrigger += 1
                 catalog.clearSearchHistory()
             }
             .font(.caption2)
         } header: {
-            Text("搜索历史")
+            Text("最近搜索")
         }
     }
 
@@ -99,7 +103,7 @@ struct WatchAggregatedSearchView: View {
 
     private var hotKeywordsSection: some View {
         Section("热门搜索") {
-            WatchKeywordChipsGrid(keywords: hotKeywords, tint: .teal) { keyword in
+            WatchKeywordChipsGrid(keywords: hotKeywords, isHighlighted: false) { keyword in
                 hapticTrigger += 1
                 inputText = keyword
                 submitSearch(keyword)
@@ -198,11 +202,11 @@ struct WatchAggregatedSearchView: View {
     }
 }
 
-// MARK: - One-Tap Keyword Chip Grid (Wrist-Friendly)
+// MARK: - One-Tap Keyword Chip Grid (Apple Music Frosted Pills)
 
 private struct WatchKeywordChipsGrid: View {
     let keywords: [String]
-    let tint: Color
+    let isHighlighted: Bool
     let onSelect: (String) -> Void
 
     private let columns = [
@@ -217,12 +221,17 @@ private struct WatchKeywordChipsGrid: View {
                 } label: {
                     Text(keyword)
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(isHighlighted ? WatchAppleMusicTheme.accent : .white)
                         .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
                         .frame(maxWidth: .infinity)
-                        .background(tint.opacity(0.24), in: Capsule())
+                        .background(
+                            isHighlighted
+                                ? WatchAppleMusicTheme.accent.opacity(0.18)
+                                : WatchAppleMusicTheme.secondarySurface,
+                            in: Capsule()
+                        )
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("搜索关键词 \(keyword)")

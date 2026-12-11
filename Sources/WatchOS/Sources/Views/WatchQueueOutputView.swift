@@ -10,48 +10,103 @@ struct WatchQueueOutputView: View {
     @State private var actionHapticTrigger = 0
     @State private var boundaryHapticTrigger = 0
 
-    private var playModeLabel: String {
-        if coordinator.isShuffleEnabled {
-            return "随机播放"
-        }
+    private var repeatModeLabel: String {
         switch coordinator.repeatMode {
-        case .off: return "顺序播放"
+        case .off: return "循环"
         case .all: return "列表循环"
         case .one: return "单曲循环"
         }
     }
 
-    private var playModeIcon: String {
-        if coordinator.isShuffleEnabled {
-            return "shuffle"
-        }
-        switch coordinator.repeatMode {
-        case .off: return "arrow.right"
-        case .all: return "repeat"
-        case .one: return "repeat.1"
-        }
+    private var repeatModeIcon: String {
+        coordinator.repeatMode == .one ? "repeat.1" : "repeat"
     }
 
     var body: some View {
-        List {
-            outputAndRouteSection
-            playbackModeSection
-            queueSection
+        ZStack {
+            WatchNowPlayingBackdrop(
+                artworkURL: coordinator.currentTrack?.album.picUrl,
+                cgImage: coordinator.artworkImage,
+                artworkRGB: coordinator.artworkRGB,
+                isPlaying: coordinator.isPlaying,
+                dimmed: true
+            )
+
+            List {
+                playingNextHeaderSection
+                outputAndRouteSection
+                queueSection
+            }
+            .scrollContentBackground(.hidden)
         }
         .sensoryFeedback(.selection, trigger: actionHapticTrigger)
         .sensoryFeedback(.impact(weight: .light), trigger: boundaryHapticTrigger)
     }
 
+    // MARK: - Apple Music "待播清单" Top Shuffle & Repeat Pills
+
+    private var playingNextHeaderSection: some View {
+        Section("待播清单") {
+            HStack(spacing: 8) {
+                Button {
+                    actionHapticTrigger += 1
+                    coordinator.toggleShuffle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "shuffle")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("随机")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(coordinator.isShuffleEnabled ? .white : .white.opacity(0.86))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(
+                        coordinator.isShuffleEnabled ? WatchAppleMusicTheme.accent : WatchAppleMusicTheme.secondarySurface,
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("随机播放")
+                .accessibilityValue(coordinator.isShuffleEnabled ? "已开启" : "已关闭")
+
+                Button {
+                    actionHapticTrigger += 1
+                    coordinator.cycleRepeatMode()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: repeatModeIcon)
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(repeatModeLabel)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .foregroundStyle(coordinator.repeatMode != .off ? .white : .white.opacity(0.86))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(
+                        coordinator.repeatMode != .off ? WatchAppleMusicTheme.accent : WatchAppleMusicTheme.secondarySurface,
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("循环模式：\(repeatModeLabel)")
+            }
+            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+            .listRowBackground(Color.clear)
+        }
+    }
+
     // MARK: - Playback Device & Audio Output
 
     private var outputAndRouteSection: some View {
-        Section("播放设备与输出") {
+        Section("音频输出") {
             HStack(spacing: 6) {
                 routeToggleButton(
                     title: "手表播放",
                     icon: "applewatch",
-                    selected: coordinator.route == .local,
-                    tint: .orange
+                    selected: coordinator.route == .local
                 ) {
                     actionHapticTrigger += 1
                     coordinator.switchRoute(to: .local)
@@ -60,8 +115,7 @@ struct WatchQueueOutputView: View {
                 routeToggleButton(
                     title: "控制 iPhone",
                     icon: "iphone",
-                    selected: coordinator.route == .remoteIPhone,
-                    tint: .blue
+                    selected: coordinator.route == .remoteIPhone
                 ) {
                     actionHapticTrigger += 1
                     coordinator.switchRoute(to: .remoteIPhone)
@@ -70,7 +124,6 @@ struct WatchQueueOutputView: View {
             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
             .listRowBackground(Color.clear)
 
-            // Seamless Handoff button
             if coordinator.route == .local {
                 Button {
                     actionHapticTrigger += 1
@@ -86,8 +139,6 @@ struct WatchQueueOutputView: View {
                 }
                 .disabled(coordinator.currentTrack == nil || coordinator.isHandingOff)
                 .accessibilityLabel("接力到 iPhone")
-                .accessibilityValue(coordinator.isIPhoneReachable ? "iPhone 可连接" : "iPhone 暂不可达，将同步至 iCloud")
-                .accessibilityHint("将手表当前队列和播放进度无缝转移到 iPhone")
             } else {
                 Button {
                     actionHapticTrigger += 1
@@ -103,17 +154,15 @@ struct WatchQueueOutputView: View {
                 }
                 .disabled(coordinator.isHandingOff)
                 .accessibilityLabel("接力到手表")
-                .accessibilityHint("将 iPhone 当前歌曲和进度接力到手表独立播放")
             }
 
-            // AirPlay / AirPods native watchOS audio route picker
             Button {
                 actionHapticTrigger += 1
                 Task { await audioRouteMonitor.presentSystemRoutePicker() }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: audioRouteMonitor.currentOutputSymbol)
-                        .foregroundStyle(audioRouteMonitor.isExternalOutputConnected ? .teal : .orange)
+                        .foregroundStyle(WatchAppleMusicTheme.accent)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("AirPlay / AirPods")
@@ -131,7 +180,6 @@ struct WatchQueueOutputView: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("音频输出设备，当前为 \(audioRouteMonitor.currentOutputName)")
-            .accessibilityHint("轻点打开系统 AirPlay 与蓝牙耳机选择器")
 
             if let feedback = audioRouteMonitor.pickerFeedback {
                 Text(feedback)
@@ -157,7 +205,7 @@ struct WatchQueueOutputView: View {
                         in: 0...1,
                         step: 0.05
                     )
-                    .tint(.blue)
+                    .tint(WatchAppleMusicTheme.accent)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("iPhone 音量")
@@ -169,7 +217,6 @@ struct WatchQueueOutputView: View {
         title: String,
         icon: String,
         selected: Bool,
-        tint: Color,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -181,11 +228,11 @@ struct WatchQueueOutputView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            .foregroundStyle(selected ? .white : .secondary)
+            .foregroundStyle(selected ? .white : .white.opacity(0.65))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
             .background(
-                selected ? tint : Color.white.opacity(0.10),
+                selected ? WatchAppleMusicTheme.accent : WatchAppleMusicTheme.secondarySurface,
                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
         }
@@ -194,45 +241,6 @@ struct WatchQueueOutputView: View {
         .accessibilityLabel(title)
         .accessibilityValue(selected ? "已选中" : "未选中")
         .accessibilityAddTraits(selected ? [.isSelected] : [])
-    }
-
-    // MARK: - Playback Mode (Sequential / Shuffle / Repeat-One / Repeat-All)
-
-    private var playbackModeSection: some View {
-        Section("播放模式") {
-            Button {
-                actionHapticTrigger += 1
-                cycleUnifiedPlaybackMode()
-            } label: {
-                HStack {
-                    Label(playModeLabel, systemImage: playModeIcon)
-                        .foregroundStyle(.orange)
-                    Spacer()
-                    Text("切换")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .accessibilityLabel("播放模式：\(playModeLabel)")
-            .accessibilityHint("轻点在顺序播放、随机播放、单曲循环与列表循环之间切换")
-        }
-    }
-
-    /// Cycles cleanly across Sequential -> Shuffle -> Repeat-One -> Repeat-All -> Sequential.
-    private func cycleUnifiedPlaybackMode() {
-        if !coordinator.isShuffleEnabled && coordinator.repeatMode == .off {
-            coordinator.setShuffle(true)
-            coordinator.setRepeatMode(.off)
-        } else if coordinator.isShuffleEnabled {
-            coordinator.setShuffle(false)
-            coordinator.setRepeatMode(.one)
-        } else if coordinator.repeatMode == .one {
-            coordinator.setShuffle(false)
-            coordinator.setRepeatMode(.all)
-        } else {
-            coordinator.setShuffle(false)
-            coordinator.setRepeatMode(.off)
-        }
     }
 
     // MARK: - Queue Section
@@ -248,7 +256,7 @@ struct WatchQueueOutputView: View {
                     Button {
                         actionHapticTrigger += 1
                         coordinator.jump(to: index)
-                        router.openNowPlaying(subPage: .controls)
+                        router.nowPlayingSubPage = .controls
                     } label: {
                         WatchTrackRowView(
                             track: track,

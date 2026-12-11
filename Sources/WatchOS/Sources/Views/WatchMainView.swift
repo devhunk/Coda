@@ -1,12 +1,6 @@
 import ComusicMusicKit
 import SwiftUI
 
-enum WatchMainPage: Int, Hashable {
-    case discover = 0
-    case nowPlaying = 1
-    case library = 2
-}
-
 enum WatchNowPlayingSubPage: Int, Hashable {
     case controls = 0
     case lyrics = 1
@@ -14,6 +8,8 @@ enum WatchNowPlayingSubPage: Int, Hashable {
 }
 
 enum WatchLibraryDestination: Hashable {
+    case home
+    case playlists
     case search
     case offlineManager
     case accounts
@@ -23,34 +19,43 @@ enum WatchLibraryDestination: Hashable {
 
 @MainActor
 final class WatchNavigationRouter: ObservableObject {
-    @Published var selectedPage: WatchMainPage = .nowPlaying
+    /// Apple Music on watchOS opens directly on "现在就听" (Home),
+    /// with the native top-left `<` back button returning to "资料库" (Library).
+    @Published var libraryPath: [WatchLibraryDestination] = [.home]
+    @Published var isShowingNowPlaying: Bool = false
     @Published var nowPlayingSubPage: WatchNowPlayingSubPage = .controls
-    @Published var libraryPath: [WatchLibraryDestination] = []
 
     func openNowPlaying(subPage: WatchNowPlayingSubPage = .controls) {
         nowPlayingSubPage = subPage
-        withAnimation(.easeInOut(duration: 0.22)) {
-            selectedPage = .nowPlaying
-        }
+        isShowingNowPlaying = true
+    }
+
+    func dismissNowPlaying() {
+        isShowingNowPlaying = false
+    }
+
+    func openHome() {
+        isShowingNowPlaying = false
+        libraryPath = [.home]
     }
 
     func openOfflineLibrary() {
-        selectedPage = .library
+        isShowingNowPlaying = false
         libraryPath = [.offlineManager]
     }
 
     func openAccounts() {
-        selectedPage = .library
+        isShowingNowPlaying = false
         libraryPath = [.accounts]
     }
 
     func openPlaylist(_ playlist: WatchProviderPlaylist) {
-        selectedPage = .library
+        isShowingNowPlaying = false
         libraryPath = [.playlist(playlist)]
     }
 
     func openPlaylist(id: Int) {
-        selectedPage = .library
+        isShowingNowPlaying = false
         libraryPath = [.playlistByID(id)]
     }
 
@@ -105,22 +110,15 @@ struct WatchMainView: View {
     @EnvironmentObject private var router: WatchNavigationRouter
 
     var body: some View {
-        TabView(selection: $router.selectedPage) {
-            WatchDiscoverView()
-                .tag(WatchMainPage.discover)
-
-            WatchNowPlayingView()
-                .tag(WatchMainPage.nowPlaying)
-
-            WatchLibraryRootView()
-                .tag(WatchMainPage.library)
-        }
-        .tabViewStyle(.page)
-        .onChange(of: coordinator.currentTrack?.id) { oldID, newID in
-            // Auto-focus Now Playing when a queue transitions from empty to active.
-            if oldID == nil, newID != nil, router.selectedPage != .nowPlaying {
-                router.openNowPlaying(subPage: .controls)
+        WatchLibraryRootView()
+            .fullScreenCover(isPresented: $router.isShowingNowPlaying) {
+                WatchNowPlayingView()
             }
-        }
+            .onChange(of: coordinator.currentTrack?.id) { oldID, newID in
+                // Present Now Playing smoothly when playback starts from an empty queue.
+                if oldID == nil, newID != nil, !router.isShowingNowPlaying {
+                    router.openNowPlaying(subPage: .controls)
+                }
+            }
     }
 }

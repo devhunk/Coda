@@ -18,7 +18,7 @@ struct WatchLyricsPageView: View {
     @State private var snapBackTrigger = 0
 
     private var isLyricsPageVisible: Bool {
-        router.selectedPage == .nowPlaying && router.nowPlayingSubPage == .lyrics
+        router.isShowingNowPlaying && router.nowPlayingSubPage == .lyrics
     }
 
     private var maxLineIndex: Double {
@@ -27,7 +27,9 @@ struct WatchLyricsPageView: View {
 
     var body: some View {
         ZStack {
-            WatchAmbientBackground(
+            WatchNowPlayingBackdrop(
+                artworkURL: coordinator.currentTrack?.album.picUrl,
+                cgImage: coordinator.artworkImage,
                 artworkRGB: coordinator.artworkRGB,
                 isPlaying: coordinator.isPlaying,
                 dimmed: true
@@ -66,7 +68,7 @@ struct WatchLyricsPageView: View {
         HStack(spacing: 6) {
             Text(coordinator.currentTrack?.name ?? "歌词")
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.72))
+                .foregroundStyle(.white.opacity(0.68))
                 .lineLimit(1)
 
             Spacer(minLength: 4)
@@ -76,7 +78,10 @@ struct WatchLyricsPageView: View {
                     snapBackToActiveLine()
                 }
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(WatchAppleMusicTheme.accent, in: Capsule())
                 .buttonStyle(.plain)
                 .accessibilityLabel("回到当前歌词")
             }
@@ -86,20 +91,20 @@ struct WatchLyricsPageView: View {
             } label: {
                 Image(systemName: "captions.bubble")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle((lyrics.showTranslation || lyrics.showRomaji) ? .orange : .white.opacity(0.72))
-                    .padding(5)
-                    .background(Color.white.opacity(0.12), in: Circle())
+                    .foregroundStyle((lyrics.showTranslation || lyrics.showRomaji) ? WatchAppleMusicTheme.accent : .white.opacity(0.82))
+                    .frame(width: 26, height: 26)
+                    .background(Color.white.opacity(0.14), in: Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("歌词显示选项")
             .accessibilityHint("切换翻译与罗马音显示")
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 10)
         .padding(.top, 2)
         .padding(.bottom, 2)
     }
 
-    // MARK: - Karaoke Lyrics Stream
+    // MARK: - Apple Music Live Lyrics Stream
 
     @ViewBuilder
     private var lyricsBody: some View {
@@ -147,7 +152,7 @@ struct WatchLyricsPageView: View {
     private func karaokeScrollView(playbackTime: TimeInterval) -> some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: 11) {
+                LazyVStack(alignment: .leading, spacing: 12) {
                     Spacer(minLength: 28)
 
                     ForEach(Array(lyrics.lines.enumerated()), id: \.element.id) { index, line in
@@ -176,7 +181,7 @@ struct WatchLyricsPageView: View {
 
                     Spacer(minLength: 48)
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 10)
             }
             .focusable(isLyricsPageVisible)
             .digitalCrownRotation(
@@ -236,13 +241,13 @@ struct WatchLyricsPageView: View {
                 Toggle(isOn: $lyrics.showTranslation) {
                     Label("显示翻译", systemImage: "character.book.closed")
                 }
-                .tint(.orange)
+                .tint(WatchAppleMusicTheme.accent)
                 .accessibilityHint(lyrics.hasTranslation ? "开启或关闭歌词翻译" : "当前歌曲暂无翻译")
 
                 Toggle(isOn: $lyrics.showRomaji) {
                     Label("显示罗马音", systemImage: "textformat.abc")
                 }
-                .tint(.orange)
+                .tint(WatchAppleMusicTheme.accent)
                 .accessibilityHint(lyrics.hasRomaji ? "开启或关闭罗马音注音" : "当前歌曲暂无罗马音")
             }
 
@@ -250,7 +255,7 @@ struct WatchLyricsPageView: View {
                 HStack {
                     Text("同步模式")
                     Spacer()
-                    Text(lyrics.hasWordTiming ? "逐字卡拉OK" : "逐行同步")
+                    Text(lyrics.hasWordTiming ? "逐字歌词" : "逐行同步")
                         .foregroundStyle(.secondary)
                 }
                 .font(.caption2)
@@ -318,7 +323,7 @@ struct WatchLyricsPageView: View {
     }
 }
 
-// MARK: - Word-by-Word Karaoke Line Row
+// MARK: - Apple Music Word-by-Word Karaoke Line Row
 
 private struct WatchKaraokeLyricLineRow: View {
     let line: TimedLyricLine
@@ -346,27 +351,27 @@ private struct WatchKaraokeLyricLineRow: View {
                 lineRevealText
             } else {
                 Text(line.text)
-                    .font(isActive ? .headline.weight(.bold) : .footnote.weight(.medium))
-                    .foregroundStyle(isActive ? Color.orange : Color.white.opacity(isPast ? 0.34 : 0.56))
+                    .font(isActive ? .system(size: 16, weight: .bold) : .system(size: 14, weight: .semibold))
+                    .foregroundStyle(isActive ? .white : Color.white.opacity(isPast ? 0.30 : 0.42))
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if let romaji {
                 Text(romaji)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.white.opacity(isActive ? 0.78 : 0.40))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.white.opacity(isActive ? 0.72 : 0.34))
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if let translation {
                 Text(translation)
                     .font(.caption2)
-                    .foregroundStyle(.white.opacity(isActive ? 0.86 : 0.46))
+                    .foregroundStyle(.white.opacity(isActive ? 0.80 : 0.38))
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .scaleEffect(isActive ? 1.02 : 1.0, anchor: .leading)
+        .scaleEffect(isActive ? 1.03 : 1.0, anchor: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
         .accessibilityValue(isActive ? "当前唱句" : "")
@@ -376,36 +381,24 @@ private struct WatchKaraokeLyricLineRow: View {
     private var wordKaraokeText: Text {
         segments.reduce(Text("")) { partial, segment in
             let progress = controller.wordRevealProgress(for: segment, at: playbackTime)
-            let wordColor: Color
-            if progress >= 0.99 {
-                wordColor = Color.orange
-            } else if progress > 0.01 {
-                wordColor = Color(
-                    red: 1.0,
-                    green: 0.58 + 0.36 * (1.0 - progress),
-                    blue: 0.14 + 0.78 * (1.0 - progress),
-                    opacity: 0.60 + 0.40 * progress
-                )
-            } else {
-                wordColor = Color.white.opacity(0.42)
-            }
+            let opacity = 0.36 + 0.64 * progress
             return partial + Text(segment.text)
-                .font(.headline.weight(progress > 0.25 ? .bold : .semibold))
-                .foregroundColor(wordColor)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundColor(Color.white.opacity(opacity))
         }
     }
 
     private var lineRevealText: some View {
         let progress = controller.lineRevealProgress(for: line, at: playbackTime)
         return Text(line.text)
-            .font(.headline.weight(.bold))
+            .font(.system(size: 16, weight: .bold))
             .foregroundStyle(
                 LinearGradient(
                     stops: [
-                        .init(color: .orange, location: 0),
-                        .init(color: .orange, location: max(0.01, progress)),
-                        .init(color: .white.opacity(0.48), location: min(1.0, progress + 0.08)),
-                        .init(color: .white.opacity(0.48), location: 1.0)
+                        .init(color: .white, location: 0),
+                        .init(color: .white, location: max(0.01, progress)),
+                        .init(color: .white.opacity(0.40), location: min(1.0, progress + 0.08)),
+                        .init(color: .white.opacity(0.40), location: 1.0)
                     ],
                     startPoint: .leading,
                     endPoint: .trailing

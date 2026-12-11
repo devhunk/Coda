@@ -3,6 +3,18 @@ import ComusicMusicKit
 import SwiftUI
 import WatchKit
 
+// MARK: - Apple Music watchOS Design Tokens
+
+enum WatchAppleMusicTheme {
+    /// Apple Music signature crimson-pink (`#FA2D48`).
+    static let accent = Color(red: 0.98, green: 0.176, blue: 0.282)
+    static let accentUI = UIColor(red: 0.98, green: 0.176, blue: 0.282, alpha: 1.0)
+    static let secondarySurface = Color.white.opacity(0.14)
+    static let elevatedSurface = Color.white.opacity(0.22)
+    static let cardCornerRadius: CGFloat = 14
+    static let artworkCornerRatio: CGFloat = 0.16
+}
+
 // MARK: - Formatting Helpers
 
 enum WatchFormatters {
@@ -22,7 +34,7 @@ struct WatchArtworkView: View {
     let urlString: String?
     var cgImage: CGImage? = nil
     let size: CGFloat
-    var cornerRadiusRatio: CGFloat = 0.18
+    var cornerRadiusRatio: CGFloat = WatchAppleMusicTheme.artworkCornerRatio
 
     private var url: URL? {
         guard let urlString, !urlString.isEmpty else { return nil }
@@ -55,13 +67,80 @@ struct WatchArtworkView: View {
     private var placeholder: some View {
         ZStack {
             LinearGradient(
-                colors: [Color.orange.opacity(0.28), Color.orange.opacity(0.10)],
+                colors: [Color(white: 0.20), Color(white: 0.11)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
             Image(systemName: "music.note")
                 .font(.system(size: size * 0.36, weight: .semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(WatchAppleMusicTheme.accent)
+        }
+    }
+}
+
+// MARK: - Full-Bleed Blurred Artwork Backdrop (Apple Music Now Playing Style)
+
+struct WatchNowPlayingBackdrop: View {
+    let artworkURL: String?
+    let cgImage: CGImage?
+    let artworkRGB: [Double]?
+    let isPlaying: Bool
+    var dimmed: Bool = false
+
+    @Environment(\.isLuminanceReduced) private var isLuminanceReduced
+
+    var body: some View {
+        if isLuminanceReduced {
+            Color.black
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        } else {
+            ZStack {
+                WatchAmbientBackground(
+                    artworkRGB: artworkRGB,
+                    isPlaying: isPlaying,
+                    dimmed: dimmed
+                )
+
+                blurredArtworkLayer
+                    .opacity(dimmed ? 0.42 : 0.72)
+
+                // Vertical readability scrim keeping white Apple Music controls crisp.
+                LinearGradient(
+                    colors: [
+                        Color.black.opacity(dimmed ? 0.46 : 0.24),
+                        Color.black.opacity(dimmed ? 0.58 : 0.36),
+                        Color.black.opacity(dimmed ? 0.80 : 0.70)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private var blurredArtworkLayer: some View {
+        if let cgImage {
+            Image(decorative: cgImage, scale: 1.0)
+                .resizable()
+                .scaledToFill()
+                .scaleEffect(1.28)
+                .saturation(1.35)
+                .blur(radius: dimmed ? 32 : 24)
+        } else if let artworkURL, let url = URL(string: artworkURL) {
+            AsyncImage(url: url) { phase in
+                if let image = phase.image {
+                    image
+                        .resizable()
+                        .scaledToFill()
+                        .scaleEffect(1.28)
+                        .saturation(1.35)
+                        .blur(radius: dimmed ? 32 : 24)
+                }
+            }
         }
     }
 }
@@ -77,7 +156,7 @@ struct WatchAmbientBackground: View {
 
     private var baseColor: Color {
         guard let rgb = artworkRGB, rgb.count >= 3 else {
-            return Color.orange
+            return WatchAppleMusicTheme.accent
         }
         return Color(
             red: min(max(rgb[0], 0), 1),
@@ -88,48 +167,38 @@ struct WatchAmbientBackground: View {
 
     private var secondaryColor: Color {
         guard let rgb = artworkRGB, rgb.count >= 3 else {
-            return Color(red: 0.72, green: 0.34, blue: 0.12)
+            return Color(red: 0.48, green: 0.10, blue: 0.22)
         }
         return Color(
-            red: min(max(rgb[0] * 0.65 + 0.08, 0), 1),
+            red: min(max(rgb[0] * 0.65 + 0.06, 0), 1),
             green: min(max(rgb[1] * 0.55 + 0.04, 0), 1),
-            blue: min(max(rgb[2] * 0.85 + 0.12, 0), 1)
+            blue: min(max(rgb[2] * 0.85 + 0.10, 0), 1)
         )
     }
 
     var body: some View {
         if isLuminanceReduced {
-            // Minimal static dark background in Always-On Display (1 Hz budget).
             Color.black
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
         } else {
             TimelineView(.animation(minimumInterval: 1.0 / 12.0, paused: !isPlaying)) { context in
                 let phase = context.date.timeIntervalSinceReferenceDate * 0.22
-                let driftX = 0.5 + 0.18 * sin(phase)
-                let driftY = 0.22 + 0.12 * cos(phase * 0.7)
-                let intensity = dimmed ? 0.26 : 0.44
+                let driftX = 0.5 + 0.16 * sin(phase)
+                let driftY = 0.26 + 0.12 * cos(phase * 0.7)
+                let intensity = dimmed ? 0.30 : 0.54
 
                 ZStack {
                     Color.black
                     RadialGradient(
                         colors: [
                             baseColor.opacity(intensity),
-                            secondaryColor.opacity(intensity * 0.48),
+                            secondaryColor.opacity(intensity * 0.55),
                             Color.black.opacity(0.95)
                         ],
                         center: UnitPoint(x: driftX, y: driftY),
-                        startRadius: 6,
-                        endRadius: 155
-                    )
-                    LinearGradient(
-                        colors: [
-                            baseColor.opacity(dimmed ? 0.12 : 0.20),
-                            Color.clear,
-                            Color.black.opacity(0.65)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
+                        startRadius: 8,
+                        endRadius: 165
                     )
                 }
                 .ignoresSafeArea()
@@ -139,7 +208,31 @@ struct WatchAmbientBackground: View {
     }
 }
 
-// MARK: - Unified Track Row (Combined VoiceOver Element)
+// MARK: - Top-Right Now Playing Toolbar Button (Apple Music watchOS 10+)
+
+struct WatchNowPlayingToolbarButton: View {
+    @EnvironmentObject private var coordinator: WatchPlaybackCoordinator
+    @EnvironmentObject private var router: WatchNavigationRouter
+
+    private var hasActiveTrack: Bool {
+        coordinator.currentTrack != nil
+    }
+
+    var body: some View {
+        Button {
+            router.openNowPlaying(subPage: .controls)
+        } label: {
+            Image(systemName: hasActiveTrack ? "waveform" : "play.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(hasActiveTrack ? WatchAppleMusicTheme.accent : .white)
+                .symbolEffect(.variableColor.iterative, options: .repeating, isActive: coordinator.isPlaying && hasActiveTrack)
+        }
+        .accessibilityLabel("正在播放")
+        .accessibilityHint("轻点打开正在播放控制界面")
+    }
+}
+
+// MARK: - Unified Track Row (Apple Music Style)
 
 struct WatchTrackRowView: View {
     let track: Track
@@ -172,14 +265,14 @@ struct WatchTrackRowView: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
-            WatchArtworkView(urlString: track.album.picUrl, size: 34)
+        HStack(spacing: 9) {
+            WatchArtworkView(urlString: track.album.picUrl, size: 38)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.name)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .lineLimit(1)
-                    .foregroundStyle(isCurrent ? Color.orange : .primary)
+                    .foregroundStyle(isCurrent ? WatchAppleMusicTheme.accent : .primary)
 
                 if !subtitle.isEmpty {
                     Text(subtitle)
@@ -204,15 +297,15 @@ struct WatchTrackRowView: View {
             ProgressView(value: progress)
                 .progressViewStyle(.circular)
                 .frame(width: 16, height: 16)
-                .tint(.orange)
+                .tint(WatchAppleMusicTheme.accent)
         } else if isCurrent {
             Image(systemName: "waveform")
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(.orange)
+                .foregroundStyle(WatchAppleMusicTheme.accent)
         } else if isOffline {
             Image(systemName: "arrow.down.circle.fill")
                 .font(.caption2)
-                .foregroundStyle(.teal)
+                .foregroundStyle(.secondary)
         }
     }
 }
@@ -297,7 +390,7 @@ private struct WatchTrackOfflineActionsModifier: ViewModifier {
                     Button(action: onDownload) {
                         Label("下载到手表", systemImage: "arrow.down.circle")
                     }
-                    .tint(.teal)
+                    .tint(WatchAppleMusicTheme.accent)
                 }
             }
             .simultaneousGesture(
