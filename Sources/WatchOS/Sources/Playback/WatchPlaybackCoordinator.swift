@@ -252,6 +252,12 @@ final class WatchPlaybackCoordinator: ObservableObject, WatchSystemRemoteCommand
         }
     }
 
+    /// Forces a fresh connectivity evaluation, e.g. when the watch app comes
+    /// back to the foreground after being suspended on a stale path.
+    func refreshNetworkPath() {
+        localPlayer.refreshNetworkPath()
+    }
+
     // MARK: - Unified Playback Controls
 
     func play(_ tracks: [Track], startingAt index: Int = 0, source: PlaySource = .none) {
@@ -925,3 +931,4 @@ final class WatchPlaybackCoordinator: ObservableObject, WatchSystemRemoteCommand
     func handleRemotePrevious() { previous() }
     func handleRemoteSeek(to seconds: TimeInterval) { seek(to: seconds) }
 }
+

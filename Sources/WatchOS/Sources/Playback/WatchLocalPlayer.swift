@@ -177,9 +177,12 @@ final class WatchLocalPlayer: ObservableObject, WatchPlaybackEngine {
     var onTrackDidChange: ((Track?) -> Void)?
 
     private static var didCleanLaunchTempLeases = false
+    private static let maxNetworkRetryAttempts = 3
 
     private let player = AVQueuePlayer()
-    private let network = NWPathMonitor()
+    private var network = NWPathMonitor()
+    private let networkQueue = DispatchQueue(label: "ComusicWatch.LocalPlayer.NetworkPath")
+    private var networkGeneration = UUID()
     private let audioSession = AVAudioSession.sharedInstance()
     private let nowPlaying = MPNowPlayingInfoCenter.default()
     private let remoteCommands = MPRemoteCommandCenter.shared()
@@ -207,6 +210,9 @@ final class WatchLocalPlayer: ObservableObject, WatchPlaybackEngine {
     private var resumeAfterInterruption = false
     private var audioSessionActive = false
     private var waitingForNetwork = false
+    private var hasReceivedPathSample = false
+    private var networkRetryAttempt = 0
+    private var networkRetryTask: Task<Void, Never>?
     private var activeNeteaseSession: PlaybackHistoryReporter.Session?
     private var playSource: PlaySource = .none
 
@@ -222,24 +228,47 @@ final class WatchLocalPlayer: ObservableObject, WatchPlaybackEngine {
         registerRemoteCommands()
         updateRemoteCommands()
 
-        network.pathUpdateHandler = { [weak self] path in
+        startNetworkMonitor()
+    }
+
+    /// Re-evaluates connectivity from scratch. `NWPathMonitor` keeps serving its
+    /// last sample while the watch app is suspended, so a monitor that went to
+    /// sleep on `.unsatisfied` can keep reporting "offline" long after Wi-Fi is
+    /// back. Replacing it forces a fresh evaluation without polling.
+    func refreshNetworkPath() {
+        network.cancel()
+        hasReceivedPathSample = false
+        startNetworkMonitor()
+    }
+
+    private func startNetworkMonitor() {
+        let monitor = NWPathMonitor()
+        let generation = UUID()
+        networkGeneration = generation
+        network = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
             let state = WatchNetworkState(path: path)
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.networkGeneration == generation else { return }
+                self.hasReceivedPathSample = true
                 self.networkState = state
+                if state.isReachable {
+                    self.networkRetryAttempt = 0
+                }
                 if state.isReachable, self.waitingForNetwork {
                     self.waitingForNetwork = false
                     self.resume()
                 }
             }
         }
-        network.start(queue: DispatchQueue(label: "ComusicWatch.LocalPlayer.NetworkPath"))
+        monitor.start(queue: networkQueue)
     }
 
     deinit {
         network.cancel()
         loadTask?.cancel()
         preloadTask?.cancel()
+        networkRetryTask?.cancel()
         if let tickObserver { player.removeTimeObserver(tickObserver) }
         notifications.forEach(NotificationCenter.default.removeObserver)
         for (command, target) in remoteTargets { command.removeTarget(target) }
@@ -259,6 +288,7 @@ final class WatchLocalPlayer: ObservableObject, WatchPlaybackEngine {
         source: PlaySource = .none
     ) {
         guard tracks.indices.contains(index) else { return }
+        resetNetworkRetry()
         finishActiveReporting(completed: false)
         tracks.forEach { PlatformMusicAPI.shared.restore($0) }
         playSource = source
@@ -310,6 +340,7 @@ final class WatchLocalPlayer: ObservableObject, WatchPlaybackEngine {
     }
 
     func pause() {
+        cancelNetworkRetry()
         waitingForNetwork = false
         resumeAfterInterruption = false
         wantsPlayback = false
@@ -320,6 +351,7 @@ final class WatchLocalPlayer: ObservableObject, WatchPlaybackEngine {
     }
 
     func stop() {
+        resetNetworkRetry()
         finishActiveReporting(completed: false)
         loadGeneration = UUID()
         loadTask?.cancel()
@@ -472,14 +504,18 @@ final class WatchLocalPlayer: ObservableObject, WatchPlaybackEngine {
         }
 
         let policy = qualityPolicyProvider()
-        guard networkState.isReachable else {
-            throw WatchLocalPlaybackError.offlineUnavailable
-        }
-        if networkState == .cellular, !policy.allowCellularStreaming {
+        // Ask the path monitor for a fresh sample instead of trusting the last
+        // delivered update: on watchOS it can keep reporting `.unsatisfied`
+        // after the watch has already joined Wi-Fi (or just woke up), and that
+        // stale state used to block Wi-Fi-only playback outright. Only the
+        // cellular switch stays a hard gate; reachability is confirmed by the
+        // actual stream request below.
+        let connection = freshNetworkState()
+        if connection == .cellular, !policy.allowCellularStreaming {
             throw WatchLocalPlaybackError.cellularStreamingDisabled
         }
 
-        let requestedQuality: AudioQuality = (networkState == .cellular)
+        let requestedQuality: AudioQuality = (connection == .cellular)
             ? policy.cellularQuality
             : policy.wifiQuality
 
@@ -548,6 +584,14 @@ final class WatchLocalPlayer: ObservableObject, WatchPlaybackEngine {
                     sourceName: proxy.sourceName ?? "iPhone 代理音源"
                 )
             }
+        }
+
+        // Every tier failed. Only blame the network when the monitor still
+        // reports no usable path after the attempt; otherwise surface the real
+        // provider error so a reachable-but-broken source is not hidden behind
+        // "等待网络恢复…".
+        if freshNetworkState() == .offline {
+            throw WatchLocalPlaybackError.offlineUnavailable
         }
 
         let reason = resolution.failures.first?.reason
@@ -663,10 +707,23 @@ final class WatchLocalPlayer: ObservableObject, WatchPlaybackEngine {
         return true
     }
 
+    /// Builds a player item while keeping the "no cellular streaming" setting
+    /// honest. Reachability can be unknown (stale `NWPath` sample), so the
+    /// preference is also enforced at the asset level instead of relying only
+    /// on the classification above.
+    private func makePlayerItem(for url: URL) -> AVPlayerItem {
+        guard !url.isFileURL, !qualityPolicyProvider().allowCellularStreaming else {
+            return AVPlayerItem(url: url)
+        }
+        let asset = AVURLAsset(url: url, options: [AVURLAssetAllowsCellularAccessKey: false])
+        return AVPlayerItem(asset: asset)
+    }
+
     // MARK: - Track Loading & Preloading
 
     private func loadTrack(at index: Int, position: TimeInterval, retry: Bool, autoplay: Bool) {
         loadTask?.cancel()
+        cancelNetworkRetry()
         let generation = UUID()
         loadGeneration = generation
         waitingForNetwork = false
@@ -705,7 +762,7 @@ final class WatchLocalPlayer: ObservableObject, WatchPlaybackEngine {
                 }
                 guard self.loadGeneration == generation, !Task.isCancelled else { return }
 
-                let item = AVPlayerItem(url: resolved.url)
+                let item = self.makePlayerItem(for: resolved.url)
                 let identifier = ObjectIdentifier(item)
                 self.retainedLeases[identifier] = resolved.lease
                 self.itemMetadata[identifier] = (resolved.isOffline, resolved.quality, resolved.sourceName)
@@ -763,7 +820,7 @@ final class WatchLocalPlayer: ObservableObject, WatchPlaybackEngine {
                       self.selectedItem === selectedItem,
                       self.player.currentItem === selectedItem else { return }
 
-                let item = AVPlayerItem(url: resolved.url)
+                let item = self.makePlayerItem(for: resolved.url)
                 guard self.player.canInsert(item, after: selectedItem) else { return }
                 let identifier = ObjectIdentifier(item)
                 self.retainedLeases[identifier] = resolved.lease
@@ -1017,10 +1074,60 @@ final class WatchLocalPlayer: ObservableObject, WatchPlaybackEngine {
     }
 
     private func showFailure(_ error: Error?) {
-        let shouldWait = wantsPlayback && !networkState.isReachable
+        let wasRequested = wantsPlayback
+        let shouldWait = wasRequested && freshNetworkState() == .offline
         pause()
         waitingForNetwork = shouldWait
         errorMessage = shouldWait ? "等待网络恢复…" : error?.localizedDescription ?? "音频暂时无法播放"
+        // The path monitor does not always flip back to `.satisfied` on its
+        // own (it can stay on a stale Wi-Fi sample for minutes). A bounded
+        // retry keeps Wi-Fi-only playback recoverable without polling.
+        if shouldWait {
+            refreshNetworkPath()
+            scheduleNetworkRetry()
+        }
+    }
+
+    /// Non-blocking, fresh connectivity sample for a playback attempt.
+    /// Falls back to "unknown" until the monitor delivers its first path so a
+    /// cold launch never blocks playback on an unpopulated sample.
+    private func freshNetworkState() -> WatchNetworkState {
+        let fresh = WatchNetworkState(path: network.currentPath)
+        if fresh.isReachable, fresh != networkState {
+            networkState = fresh
+        }
+        if fresh.isReachable || !hasReceivedPathSample {
+            return fresh.isReachable ? fresh : .other
+        }
+        return fresh
+    }
+
+    private func cancelNetworkRetry() {
+        networkRetryTask?.cancel()
+        networkRetryTask = nil
+    }
+
+    private func resetNetworkRetry() {
+        cancelNetworkRetry()
+        networkRetryAttempt = 0
+    }
+
+    private func scheduleNetworkRetry() {
+        guard networkRetryAttempt < Self.maxNetworkRetryAttempts,
+              let index = currentIndex else { return }
+        networkRetryTask?.cancel()
+        let attempt = networkRetryAttempt
+        networkRetryTask = Task { [weak self] in
+            let delays: [Double] = [2, 5, 10]
+            let delay = delays[min(attempt, delays.count - 1)]
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self, self.waitingForNetwork else { return }
+            self.networkRetryAttempt += 1
+            self.waitingForNetwork = false
+            // Resolve the source from scratch instead of replaying a failed
+            // AVPlayerItem, so a recovered Wi-Fi path gets a fresh stream URL.
+            self.loadTrack(at: index, position: self.elapsed, retry: false, autoplay: true)
+        }
     }
 
     // MARK: - Lease Cleanup (NEVER deletes offline files)

@@ -10,7 +10,8 @@ struct WatchLyricsPageView: View {
     @State private var crownLineValue: Double = 0
     @State private var isManualScrolling = false
     @State private var lockResetTask: Task<Void, Never>?
-    @State private var isUpdatingCrownProgrammatically = false
+    @State private var suppressedCrownValue: Double?
+    @State private var crownSuppressionResetTask: Task<Void, Never>?
     @State private var lastElapsedSyncDate = Date()
     @State private var lastSyncedElapsed: TimeInterval = 0
     @State private var showOptionsSheet = false
@@ -58,6 +59,9 @@ struct WatchLyricsPageView: View {
         .onDisappear {
             lockResetTask?.cancel()
             lockResetTask = nil
+            crownSuppressionResetTask?.cancel()
+            crownSuppressionResetTask = nil
+            suppressedCrownValue = nil
             isManualScrolling = false
         }
     }
@@ -185,6 +189,10 @@ struct WatchLyricsPageView: View {
                 }
                 .padding(.horizontal, 10)
             }
+            // Keep the system scroll thumb out of the lyrics page. The crown
+            // drives `scrollTo` continuously, and a visible thumb re-animates
+            // on every one of those programmatic moves.
+            .scrollIndicators(.hidden)
             // Swipes belong to the vertical page TabView. Lyrics are browsed
             // with the Digital Crown, matching Apple Music on watchOS.
             .scrollDisabled(true)
@@ -199,11 +207,18 @@ struct WatchLyricsPageView: View {
                 isHapticFeedbackEnabled: true
             )
             .onChange(of: crownLineValue) { _, newValue in
-                guard !isUpdatingCrownProgrammatically, !lyrics.lines.isEmpty else { return }
+                guard !lyrics.lines.isEmpty else { return }
+                if let suppressed = suppressedCrownValue {
+                    suppressedCrownValue = nil
+                    // The crown binding also changes when the auto-follow
+                    // above writes it. Treat that echo as programmatic; only
+                    // a value the app did not write is a real crown turn.
+                    if abs(newValue - suppressed) < 0.5 { return }
+                }
                 let targetIndex = min(max(Int(newValue.rounded()), 0), lyrics.lines.count - 1)
                 isManualScrolling = true
                 let targetID = lyrics.lines[targetIndex].id
-                withAnimation(.easeOut(duration: 0.14)) {
+                withAnimation(crownScrollAnimation) {
                     proxy.scrollTo(targetID, anchor: .center)
                 }
                 scheduleAutoLockSnapBack(proxy: proxy)
@@ -211,7 +226,7 @@ struct WatchLyricsPageView: View {
             .onChange(of: lyrics.highlightedLineID) { _, newLineID in
                 guard !isManualScrolling, let newLineID else { return }
                 syncCrownToHighlightedIndex()
-                withAnimation(.easeInOut(duration: 0.28)) {
+                withAnimation(autoFollowScrollAnimation) {
                     proxy.scrollTo(newLineID, anchor: .center)
                 }
             }
@@ -224,7 +239,7 @@ struct WatchLyricsPageView: View {
             }
             .onChange(of: snapBackTrigger) { _, _ in
                 if let activeID = lyrics.highlightedLineID {
-                    withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+                    withAnimation(autoFollowScrollAnimation) {
                         proxy.scrollTo(activeID, anchor: .center)
                     }
                 }
@@ -272,6 +287,18 @@ struct WatchLyricsPageView: View {
 
     // MARK: - Helpers
 
+    /// Crown browsing reacts per detent, so it needs a shorter curve than the
+    /// once-per-line auto follow. The two are mutually exclusive: crown input
+    /// sets `isManualScrolling`, which pauses auto follow, so they never
+    /// animate the same scroll offset at once.
+    private var crownScrollAnimation: Animation {
+        .easeOut(duration: 0.12)
+    }
+
+    private var autoFollowScrollAnimation: Animation {
+        .easeInOut(duration: 0.26)
+    }
+
     private func emptyState(text: String) -> some View {
         VStack {
             Text(text)
@@ -285,10 +312,21 @@ struct WatchLyricsPageView: View {
 
     private func syncCrownToHighlightedIndex() {
         guard let index = lyrics.highlightedIndex else { return }
-        isUpdatingCrownProgrammatically = true
-        crownLineValue = Double(index)
-        Task { @MainActor in
-            isUpdatingCrownProgrammatically = false
+        let clamped = min(max(Double(index), 0), maxLineIndex)
+        // Nothing to write when the detent already sits on this line.
+        guard crownLineValue != clamped else { return }
+        // Writes to a Digital Crown binding are echoed through
+        // `.onChange(of: crownLineValue)`. Remember the exact value we wrote
+        // so the echo cannot be mistaken for a manual crown turn and flip
+        // the page into manual mode (which stops auto-follow and schedules
+        // an extra snap-back scroll).
+        suppressedCrownValue = clamped
+        crownLineValue = clamped
+        crownSuppressionResetTask?.cancel()
+        crownSuppressionResetTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            suppressedCrownValue = nil
         }
     }
 
@@ -300,7 +338,7 @@ struct WatchLyricsPageView: View {
             isManualScrolling = false
             syncCrownToHighlightedIndex()
             if let activeID = lyrics.highlightedLineID {
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
+                withAnimation(autoFollowScrollAnimation) {
                     proxy.scrollTo(activeID, anchor: .center)
                 }
             }

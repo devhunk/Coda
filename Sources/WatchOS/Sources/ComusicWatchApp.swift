@@ -53,6 +53,7 @@ struct ComusicWatchApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         companionClient.refreshSessionState()
+                        coordinator.refreshNetworkPath()
                     }
                 }
         }

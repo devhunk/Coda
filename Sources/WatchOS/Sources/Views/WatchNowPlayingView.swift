@@ -86,6 +86,7 @@ private struct WatchNowPlayingControlsPage: View {
                 emptyPlayerContent
             }
         }
+        .ignoresSafeArea(edges: .bottom)
         .sensoryFeedback(.impact(weight: .medium), trigger: skipHapticTrigger)
         .sensoryFeedback(.selection, trigger: playPauseHapticTrigger)
         .sensoryFeedback(.success, trigger: actionHapticTrigger)
@@ -98,15 +99,32 @@ private struct WatchNowPlayingControlsPage: View {
 
     // MARK: - Active Track Layout (Apple Music watchOS 10+)
 
+    private var isShowingTopBanner: Bool {
+        if coordinator.isHandingOff, coordinator.handoffMessage != nil {
+            return true
+        }
+        return shouldShowIPhoneBanner && coordinator.iPhoneRemoteTrackSummary != nil
+    }
+
     private func activePlayerContent(track: Track) -> some View {
         GeometryReader { geo in
-            let artworkSize = min(max(geo.size.height * 0.36, 56), 84)
+            let spacing: CGFloat = 2
+            let showsBanner = isShowingTopBanner
+            let bannerHeight: CGFloat = showsBanner ? 24 : 0
+            // Title block (33) + status line (12) + transport row (42) + corner bar (28)
+            // + inter-item spacing + bottom breathing room. The artwork gets whatever
+            // height remains, so the corner bar can never be pushed off screen.
+            let fixedHeight = bannerHeight + 33 + 12 + 42 + 28
+                + spacing * CGFloat(showsBanner ? 7 : 6) + 2
+            let artworkSize = min(max(geo.size.height - fixedHeight, 32), 84)
 
-            VStack(spacing: 4) {
+            VStack(spacing: spacing) {
                 if coordinator.isHandingOff, let handoffMessage = coordinator.handoffMessage {
                     handoffStatusPill(handoffMessage)
+                        .frame(height: bannerHeight)
                 } else if shouldShowIPhoneBanner, let summary = coordinator.iPhoneRemoteTrackSummary {
                     iPhoneActiveBanner(summary: summary)
+                        .frame(height: bannerHeight)
                 }
 
                 Spacer(minLength: 0)
@@ -132,7 +150,6 @@ private struct WatchNowPlayingControlsPage: View {
                 }
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 10)
-                .padding(.top, 2)
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("当前播放 \(track.name)，歌手 \(track.artistNames)")
 
@@ -189,7 +206,7 @@ private struct WatchNowPlayingControlsPage: View {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(coordinator.canGoBack ? .white : .white.opacity(0.32))
-                    .frame(width: 36, height: 38)
+                    .frame(width: 36, height: 36)
             }
             .buttonStyle(.plain)
             .disabled(!coordinator.canGoBack)
@@ -219,7 +236,7 @@ private struct WatchNowPlayingControlsPage: View {
                             .offset(x: coordinator.isPlaying ? 0 : 1.5)
                     }
                 }
-                .frame(width: 46, height: 46)
+                .frame(width: 42, height: 42)
             }
             .buttonStyle(.plain)
             .watchPrimaryHandGesture()
@@ -234,14 +251,13 @@ private struct WatchNowPlayingControlsPage: View {
                 Image(systemName: "forward.fill")
                     .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(coordinator.canAdvance ? .white : .white.opacity(0.32))
-                    .frame(width: 36, height: 38)
+                    .frame(width: 36, height: 36)
             }
             .buttonStyle(.plain)
             .disabled(!coordinator.canAdvance)
             .accessibilityLabel("下一首")
             .accessibilityHint("轻点切换下一首歌曲")
         }
-        .padding(.top, 1)
     }
 
     // MARK: - Bottom Corner Bar (AirPlay / Crown Volume / More)
@@ -264,7 +280,7 @@ private struct WatchNowPlayingControlsPage: View {
                             ? WatchAppleMusicTheme.accent
                             : (audioRouteMonitor.isExternalOutputConnected ? Color.white : Color.white.opacity(0.85))
                     )
-                    .frame(width: 30, height: 30)
+                    .frame(width: 28, height: 28)
                     .background(Color.white.opacity(0.16), in: Circle())
             }
             .buttonStyle(.plain)
@@ -304,7 +320,7 @@ private struct WatchNowPlayingControlsPage: View {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(.white.opacity(0.92))
-                    .frame(width: 30, height: 30)
+                    .frame(width: 28, height: 28)
                     .background(Color.white.opacity(0.16), in: Circle())
             }
             .buttonStyle(.plain)
