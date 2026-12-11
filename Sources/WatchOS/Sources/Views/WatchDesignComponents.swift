@@ -224,7 +224,11 @@ struct WatchNowPlayingToolbarButton: View {
         } label: {
             Image(systemName: hasActiveTrack ? "waveform" : "play.fill")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(hasActiveTrack ? WatchAppleMusicTheme.accent : .white)
+                // watchOS 26+ tints the toolbar item's circular glass with the
+                // app accent. An accent-colored glyph then disappears into its
+                // own background, so keep the glyph white on both old and new
+                // toolbar styles.
+                .foregroundStyle(.white)
                 .symbolEffect(.variableColor.iterative, options: .repeating, isActive: coordinator.isPlaying && hasActiveTrack)
         }
         .accessibilityLabel("正在播放")

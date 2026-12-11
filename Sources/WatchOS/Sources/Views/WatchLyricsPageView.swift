@@ -142,14 +142,11 @@ struct WatchLyricsPageView: View {
         } else if lyrics.lines.isEmpty {
             emptyState(text: "这首歌暂无同步歌词")
         } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: isLuminanceReduced || !coordinator.isPlaying)) { context in
-                let liveTime = interpolatedPlaybackTime(at: context.date)
-                karaokeScrollView(playbackTime: liveTime)
-            }
+            karaokeScrollView
         }
     }
 
-    private func karaokeScrollView(playbackTime: TimeInterval) -> some View {
+    private var karaokeScrollView: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 12) {
@@ -161,15 +158,20 @@ struct WatchLyricsPageView: View {
 
                         WatchKaraokeLyricLineRow(
                             line: line,
-                            segments: lyrics.wordSegments(for: line),
+                            segments: isActive ? lyrics.wordSegments(for: line) : [],
                             translation: lyrics.translationText(for: line),
                             romaji: lyrics.romajiText(for: line),
-                            playbackTime: playbackTime,
                             isActive: isActive,
                             isPast: isPast,
                             isAOD: isLuminanceReduced,
+                            isPlaying: coordinator.isPlaying && !coordinator.isBuffering,
+                            isPageVisible: isLyricsPageVisible,
+                            elapsedAtSync: lastSyncedElapsed,
+                            elapsedSyncDate: lastElapsedSyncDate,
+                            playbackDuration: coordinator.duration,
                             controller: lyrics
                         )
+                        .equatable()
                         .id(line.id)
                         .contentShape(Rectangle())
                         .onTapGesture {
@@ -183,6 +185,9 @@ struct WatchLyricsPageView: View {
                 }
                 .padding(.horizontal, 10)
             }
+            // Swipes belong to the vertical page TabView. Lyrics are browsed
+            // with the Digital Crown, matching Apple Music on watchOS.
+            .scrollDisabled(true)
             .focusable(isLyricsPageVisible)
             .digitalCrownRotation(
                 $crownLineValue,
@@ -278,18 +283,6 @@ struct WatchLyricsPageView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func interpolatedPlaybackTime(at date: Date) -> TimeInterval {
-        guard coordinator.isPlaying, !coordinator.isBuffering, !isLuminanceReduced else {
-            return coordinator.elapsed
-        }
-        let delta = max(0, min(date.timeIntervalSince(lastElapsedSyncDate), 1.0))
-        let candidate = lastSyncedElapsed + delta
-        if coordinator.duration > 0 {
-            return min(candidate, coordinator.duration)
-        }
-        return candidate
-    }
-
     private func syncCrownToHighlightedIndex() {
         guard let index = lyrics.highlightedIndex else { return }
         isUpdatingCrownProgrammatically = true
@@ -325,16 +318,38 @@ struct WatchLyricsPageView: View {
 
 // MARK: - Apple Music Word-by-Word Karaoke Line Row
 
-private struct WatchKaraokeLyricLineRow: View {
+private struct WatchKaraokeLyricLineRow: View, Equatable {
     let line: TimedLyricLine
     let segments: [WatchLyricWordSegment]
     let translation: String?
     let romaji: String?
-    let playbackTime: TimeInterval
     let isActive: Bool
     let isPast: Bool
     let isAOD: Bool
+    let isPlaying: Bool
+    let isPageVisible: Bool
+    let elapsedAtSync: TimeInterval
+    let elapsedSyncDate: Date
+    let playbackDuration: TimeInterval
     let controller: WatchLyricsController
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        guard lhs.line == rhs.line,
+              lhs.segments == rhs.segments,
+              lhs.translation == rhs.translation,
+              lhs.romaji == rhs.romaji,
+              lhs.isActive == rhs.isActive,
+              lhs.isPast == rhs.isPast,
+              lhs.isAOD == rhs.isAOD else { return false }
+        // Only the active row consumes playback sync state; inactive rows
+        // must not re-render on every progress tick.
+        guard lhs.isActive else { return true }
+        return lhs.isPlaying == rhs.isPlaying
+            && lhs.isPageVisible == rhs.isPageVisible
+            && lhs.elapsedAtSync == rhs.elapsedAtSync
+            && lhs.elapsedSyncDate == rhs.elapsedSyncDate
+            && lhs.playbackDuration == rhs.playbackDuration
+    }
 
     private var accessibilityText: String {
         var parts = [line.text]
@@ -344,11 +359,34 @@ private struct WatchKaraokeLyricLineRow: View {
     }
 
     var body: some View {
+        Group {
+            if isActive && !isAOD {
+                // Only the active line needs a display-linked clock. Keeping
+                // the TimelineView here avoids rebuilding the whole lyric
+                // ScrollView 30 times per second.
+                TimelineView(.animation(
+                    minimumInterval: 1.0 / 30.0,
+                    paused: !isPlaying || !isPageVisible
+                )) { context in
+                    lineContent(playbackTime: livePlaybackTime(at: context.date))
+                }
+            } else {
+                lineContent(playbackTime: elapsedAtSync)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
+        .accessibilityValue(isActive ? "当前唱句" : "")
+        .accessibilityHint("轻点跳转到这句歌词")
+    }
+
+    @ViewBuilder
+    private func lineContent(playbackTime: TimeInterval) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             if isActive && !isAOD && line.isSyllableSynced && !segments.isEmpty {
-                wordKaraokeText
+                wordKaraokeText(at: playbackTime)
             } else if isActive && !isAOD {
-                lineRevealText
+                lineRevealText(at: playbackTime)
             } else {
                 Text(line.text)
                     .font(isActive ? .system(size: 16, weight: .bold) : .system(size: 14, weight: .semibold))
@@ -372,13 +410,9 @@ private struct WatchKaraokeLyricLineRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .scaleEffect(isActive ? 1.03 : 1.0, anchor: .leading)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText)
-        .accessibilityValue(isActive ? "当前唱句" : "")
-        .accessibilityHint("轻点跳转到这句歌词")
     }
 
-    private var wordKaraokeText: Text {
+    private func wordKaraokeText(at playbackTime: TimeInterval) -> Text {
         segments.reduce(Text("")) { partial, segment in
             let progress = controller.wordRevealProgress(for: segment, at: playbackTime)
             let opacity = 0.36 + 0.64 * progress
@@ -388,7 +422,7 @@ private struct WatchKaraokeLyricLineRow: View {
         }
     }
 
-    private var lineRevealText: some View {
+    private func lineRevealText(at playbackTime: TimeInterval) -> some View {
         let progress = controller.lineRevealProgress(for: line, at: playbackTime)
         return Text(line.text)
             .font(.system(size: 16, weight: .bold))
@@ -405,5 +439,15 @@ private struct WatchKaraokeLyricLineRow: View {
                 )
             )
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func livePlaybackTime(at date: Date) -> TimeInterval {
+        guard isPlaying else { return elapsedAtSync }
+        let delta = max(0, min(date.timeIntervalSince(elapsedSyncDate), 1.0))
+        let candidate = elapsedAtSync + delta
+        if playbackDuration > 0 {
+            return min(candidate, playbackDuration)
+        }
+        return candidate
     }
 }
