@@ -333,25 +333,30 @@ struct WatchTrackRowView: View {
 
 struct WatchSystemVolumeControl: WKInterfaceObjectRepresentable {
     let origin: WKInterfaceVolumeControl.Origin
-    let tintColor: UIColor
     let isFocused: Bool
 
+    final class Coordinator {
+        var isFocused = false
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeWKInterfaceObject(context: Context) -> WKInterfaceVolumeControl {
-        let control = WKInterfaceVolumeControl(origin: origin)
-        control.setTintColor(tintColor)
-        if isFocused {
-            control.focus()
-        }
-        return control
+        WKInterfaceVolumeControl(origin: origin)
     }
 
     func updateWKInterfaceObject(_ wkInterfaceObject: WKInterfaceVolumeControl, context: Context) {
-        wkInterfaceObject.setTintColor(tintColor)
+        guard context.coordinator.isFocused != isFocused else { return }
+        context.coordinator.isFocused = isFocused
         if isFocused {
             wkInterfaceObject.focus()
         } else {
             wkInterfaceObject.resignFocus()
         }
+    }
+
+    static func dismantleWKInterfaceObject(_ wkInterfaceObject: WKInterfaceVolumeControl, coordinator: Coordinator) {
+        if coordinator.isFocused { wkInterfaceObject.resignFocus() }
     }
 }
 

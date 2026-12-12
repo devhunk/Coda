@@ -128,14 +128,13 @@ private struct WatchNowPlayingControlsPage: View {
     private var volumeControl: some View {
         WatchSystemVolumeControl(
             origin: volumeOrigin,
-            tintColor: UIColor.white.withAlphaComponent(0.78),
             isFocused: shouldFocusVolumeCrown
         )
         .id(volumeOrigin)
         .frame(width: 22, height: 20)
-        .scaleEffect(0.62)
-        .accessibilityLabel("系统音量")
-        .accessibilityHint("旋转数码表冠调节音量")
+        // Keep the Crown handler mounted and let watchOS present volume feedback.
+        .opacity(0.001)
+        .accessibilityHidden(true)
     }
 
     private func activePlayerContent(track: Track, layout: WatchPlayerLayout) -> some View {
@@ -183,8 +182,7 @@ private struct WatchNowPlayingControlsPage: View {
                 skipHapticTrigger += 1
                 coordinator.previous()
             } label: {
-                Image(systemName: "backward.fill")
-                    .font(.system(size: 22 * layout.scale, weight: .bold))
+                transportIcon("backward.end.fill", diameter: layout.sideDiameter)
             }
             .buttonStyle(WatchPlayerControlStyle(diameter: layout.sideDiameter))
             .disabled(!coordinator.canGoBack)
@@ -201,9 +199,11 @@ private struct WatchNowPlayingControlsPage: View {
                         .tint(WatchTheme.primaryText)
                         .accessibilityHidden(true)
                 } else {
-                    Image(systemName: coordinator.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 26 * layout.scale, weight: .bold))
-                        .offset(x: coordinator.isPlaying ? 0 : 1.5)
+                    transportIcon(
+                        coordinator.isPlaying ? "pause.fill" : "play.fill",
+                        diameter: layout.playDiameter
+                    )
+                    .offset(x: coordinator.isPlaying ? 0 : layout.playDiameter * 0.03)
                 }
             }
             .buttonStyle(WatchPlayerControlStyle(diameter: layout.playDiameter, prominent: true))
@@ -217,8 +217,7 @@ private struct WatchNowPlayingControlsPage: View {
                 skipHapticTrigger += 1
                 coordinator.next()
             } label: {
-                Image(systemName: "forward.fill")
-                    .font(.system(size: 22 * layout.scale, weight: .bold))
+                transportIcon("forward.end.fill", diameter: layout.sideDiameter)
             }
             .buttonStyle(WatchPlayerControlStyle(diameter: layout.sideDiameter))
             .disabled(!coordinator.canAdvance)
@@ -226,6 +225,13 @@ private struct WatchNowPlayingControlsPage: View {
             .accessibilityHint("轻点切换下一首歌曲")
             .position(x: layout.width - layout.edgeX, y: layout.transportY)
         }
+    }
+
+    private func transportIcon(_ name: String, diameter: CGFloat) -> some View {
+        Image(systemName: name)
+            .resizable()
+            .scaledToFit()
+            .frame(width: diameter * 0.49, height: diameter * 0.43)
     }
 
     @ViewBuilder
@@ -562,14 +568,14 @@ private struct WatchPlayerLayout {
     var height: CGFloat { size.height }
     var scale: CGFloat { min(width / 198, height / 242) }
     var centerX: CGFloat { width / 2 }
-    var edgeX: CGFloat { max(24, width * 0.154) }
+    var edgeX: CGFloat { max(sideDiameter / 2 + 12, width * 0.18) }
 
     var statusY: CGFloat { height * 0.254 }
     var artworkWidth: CGFloat { width * 0.632 }
     var artworkBottom: CGFloat { height * 0.57 }
-    var volumeX: CGFloat { width - edgeX + 15 * scale }
+    var volumeX: CGFloat { width - 21 * scale }
     var metadataY: CGFloat { height * 0.681 }
-    var transportY: CGFloat { height * 0.865 }
+    var transportY: CGFloat { height - playDiameter / 2 - 13 * scale }
 
     var sideDiameter: CGFloat { 36 * scale }
     var playDiameter: CGFloat { 47 * scale }
@@ -600,16 +606,9 @@ private struct WatchPlayerControlStyle: ButtonStyle {
                     .fill(fillColor(isPressed: configuration.isPressed))
                     .overlay {
                         Circle().strokeBorder(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .white.opacity(0.60), location: 0),
-                                    .init(color: .black.opacity(0.30), location: 0.48),
-                                    .init(color: .white.opacity(0.52), location: 1)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: prominent ? 2 : 0.8
+                            (prominent ? WatchTheme.accent : WatchTheme.primaryText)
+                                .opacity(prominent ? 0.78 : 0.48),
+                            lineWidth: prominent ? 1.5 : 1
                         )
                     }
             }
@@ -622,6 +621,7 @@ private struct WatchPlayerControlStyle: ButtonStyle {
         if reduceTransparency || isLuminanceReduced {
             return .black.opacity(0.85)
         }
-        return .white.opacity(isPressed ? 0.27 : (prominent ? 0.19 : 0.10))
+        return (prominent ? WatchTheme.accent : WatchTheme.primaryText)
+            .opacity(isPressed ? 0.28 : (prominent ? 0.18 : 0.08))
     }
 }
