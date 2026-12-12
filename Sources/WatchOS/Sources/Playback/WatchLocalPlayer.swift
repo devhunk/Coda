@@ -876,11 +876,16 @@ final class WatchLocalPlayer: ObservableObject, WatchPlaybackEngine {
     private func deactivateAudioSession() {
         guard audioSessionActive else { return }
         audioSessionActive = false
+
+        // The asynchronous API requires the watchOS 27 SDK as well as the runtime.
+        #if compiler(>=6.4)
         if #available(watchOS 27, *) {
             audioSession.deactivate(options: [.notifyOthersOnDeactivation]) { _, _ in }
-        } else {
-            try? audioSession.setActive(false, options: [.notifyOthersOnDeactivation])
+            return
         }
+        #endif
+
+        try? audioSession.setActive(false, options: [.notifyOthersOnDeactivation])
     }
 
     private func activateAndResume(item: AVPlayerItem) {
