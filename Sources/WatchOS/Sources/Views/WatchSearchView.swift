@@ -34,7 +34,7 @@ struct WatchAggregatedSearchView: View {
                         submitSearch(inputText)
                     } label: {
                         Label("搜索「\(inputText.trimmingCharacters(in: .whitespacesAndNewlines))」", systemImage: "magnifyingglass")
-                            .foregroundStyle(WatchAppleMusicTheme.accent)
+                            .foregroundStyle(WatchTheme.accent)
                     }
                 }
             }
@@ -50,6 +50,7 @@ struct WatchAggregatedSearchView: View {
                 }
             }
         }
+        .watchLibraryBackground()
         .navigationTitle("搜索")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -120,7 +121,7 @@ struct WatchAggregatedSearchView: View {
             if let warning = catalog.lastWarning, !isSearching {
                 Text(warning)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WatchTheme.secondaryText)
             }
 
             if isSearching {
@@ -130,14 +131,14 @@ struct WatchAggregatedSearchView: View {
             } else if let errorMessage {
                 Text(errorMessage)
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WatchTheme.secondaryText)
                 Button("重试") {
                     searchNonce += 1
                 }
             } else if results.isEmpty {
                 Text("未找到与「\(submittedQuery)」相关的歌曲")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WatchTheme.secondaryText)
             } else {
                 ForEach(Array(results.enumerated()), id: \.element.id) { index, track in
                     Button {
@@ -202,7 +203,7 @@ struct WatchAggregatedSearchView: View {
     }
 }
 
-// MARK: - One-Tap Keyword Chip Grid (Apple Music Frosted Pills)
+// MARK: - Keyword Chip Grid
 
 private struct WatchKeywordChipsGrid: View {
     let keywords: [String]
@@ -221,15 +222,15 @@ private struct WatchKeywordChipsGrid: View {
                 } label: {
                     Text(keyword)
                         .font(.caption2.weight(.medium))
-                        .foregroundStyle(isHighlighted ? WatchAppleMusicTheme.accent : .white)
+                        .foregroundStyle(isHighlighted ? WatchTheme.accent : WatchTheme.primaryText)
                         .lineLimit(1)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
                         .frame(maxWidth: .infinity)
                         .background(
                             isHighlighted
-                                ? WatchAppleMusicTheme.accent.opacity(0.18)
-                                : WatchAppleMusicTheme.secondarySurface,
+                                ? WatchTheme.accent.opacity(0.18)
+                                : WatchTheme.secondarySurface,
                             in: Capsule()
                         )
                 }

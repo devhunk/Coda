@@ -1,8 +1,6 @@
 import ComusicMusicKit
 import SwiftUI
 
-/// Apple Music watchOS 10+ "现在就听" (Listen Now / Home) screen.
-/// Pushed onto the root `NavigationStack` on launch so the native top-left `<` button returns to "资料库".
 struct WatchDiscoverView: View {
     @EnvironmentObject private var coordinator: WatchPlaybackCoordinator
     @EnvironmentObject private var catalog: WatchMusicCatalogService
@@ -44,7 +42,7 @@ struct WatchDiscoverView: View {
             if let quickActionError {
                 Text(quickActionError)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WatchTheme.secondaryText)
                     .listRowBackground(Color.clear)
             }
 
@@ -54,6 +52,7 @@ struct WatchDiscoverView: View {
 
             recentHistorySection
         }
+        .watchLibraryBackground()
         .navigationTitle("现在就听")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -67,7 +66,7 @@ struct WatchDiscoverView: View {
         }
     }
 
-    // MARK: - Apple Music Cover Cards (2-Column Mixes + Compact Offline Row)
+    // MARK: - Quick Play Cards
 
     private var heroMixSection: some View {
         Section {
@@ -76,10 +75,7 @@ struct WatchDiscoverView: View {
                     title: "私人漫游",
                     subtitle: "电台",
                     systemImage: "dot.radiowaves.left.and.right",
-                    colors: [
-                        WatchAppleMusicTheme.accent,
-                        Color(red: 0.62, green: 0.08, blue: 0.22)
-                    ],
+                    colors: WatchTheme.radioCard,
                     isLoading: busyQuickAction == .fm,
                     accessibilityHint: "轻点开始播放私人漫游电台"
                 ) {
@@ -97,10 +93,7 @@ struct WatchDiscoverView: View {
                     title: "每日推荐",
                     subtitle: "为你精选",
                     systemImage: "sparkles",
-                    colors: [
-                        Color(red: 0.85, green: 0.19, blue: 0.48),
-                        Color(red: 0.34, green: 0.14, blue: 0.56)
-                    ],
+                    colors: WatchTheme.dailyCard,
                     isLoading: busyQuickAction == .daily,
                     accessibilityHint: "轻点播放聚合每日推荐"
                 ) {
@@ -117,7 +110,6 @@ struct WatchDiscoverView: View {
             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
             .listRowBackground(Color.clear)
 
-            // Sleek Apple Music style Downloaded / Offline quick row
             Button {
                 hapticTrigger += 1
                 quickActionError = nil
@@ -131,17 +123,18 @@ struct WatchDiscoverView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "arrow.down.circle.fill")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(WatchAppleMusicTheme.accent)
+                        .foregroundStyle(WatchTheme.accent)
                         .frame(width: 28, height: 28)
-                        .background(WatchAppleMusicTheme.accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .background(WatchTheme.accent.opacity(0.16), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
 
                     VStack(alignment: .leading, spacing: 1) {
                         Text("已下载音乐")
                             .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(WatchTheme.primaryText)
                             .lineLimit(1)
                         Text(offlineManager.items.isEmpty ? "管理离线歌曲" : "\(offlineManager.items.count) 首 · 点击播放")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(WatchTheme.secondaryText)
                             .lineLimit(1)
                     }
 
@@ -150,10 +143,11 @@ struct WatchDiscoverView: View {
                     if !offlineManager.items.isEmpty {
                         Image(systemName: "play.fill")
                             .font(.caption2)
-                            .foregroundStyle(WatchAppleMusicTheme.accent)
+                            .foregroundStyle(WatchTheme.accent)
                     }
                 }
             }
+            .listRowBackground(WatchTheme.listRowSurface)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(offlineManager.items.isEmpty ? "已下载音乐，暂无离线歌曲" : "已下载音乐，\(offlineManager.items.count) 首，轻点播放")
         }
@@ -176,24 +170,22 @@ struct WatchDiscoverView: View {
                     endPoint: .bottomTrailing
                 )
 
-                // Subtle centered Apple Music artwork emblem
                 VStack {
                     HStack {
                         Spacer()
                         if isLoading {
                             ProgressView()
-                                .tint(.white)
+                                .tint(WatchTheme.primaryText)
                         } else {
                             Image(systemName: systemImage)
                                 .font(.system(size: 20, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.88))
+                                .foregroundStyle(WatchTheme.primaryText)
                         }
                     }
                     Spacer()
                 }
                 .padding(8)
 
-                // Bottom scrim for crisp white typography
                 LinearGradient(
                     colors: [.clear, Color.black.opacity(0.45)],
                     startPoint: .center,
@@ -203,18 +195,18 @@ struct WatchDiscoverView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
                         .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(WatchTheme.primaryText)
                         .lineLimit(1)
                     Text(subtitle)
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.78))
+                        .foregroundStyle(WatchTheme.secondaryText)
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 8)
                 .padding(.bottom, 7)
             }
             .aspectRatio(1.05, contentMode: .fit)
-            .clipShape(RoundedRectangle(cornerRadius: WatchAppleMusicTheme.cardCornerRadius, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: WatchTheme.cardCornerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         .disabled(busyQuickAction != nil)
@@ -240,7 +232,7 @@ struct WatchDiscoverView: View {
                             .lineLimit(1)
                         Text("\(checkpoint.sourceDeviceName) · \(WatchFormatters.timestamp(checkpoint.progress))")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(WatchTheme.secondaryText)
                             .lineLimit(1)
                     }
                 }
@@ -262,17 +254,10 @@ struct WatchDiscoverView: View {
                             GeometryReader { geo in
                                 if playlist.isLikedSongsList {
                                     ZStack {
-                                        LinearGradient(
-                                            colors: [
-                                                WatchAppleMusicTheme.accent,
-                                                Color(red: 0.72, green: 0.10, blue: 0.28)
-                                            ],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
+                                        WatchTheme.favoritesArtwork
                                         Image(systemName: "heart.fill")
                                             .font(.system(size: geo.size.width * 0.36, weight: .semibold))
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(WatchTheme.primaryText)
                                     }
                                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 } else {
@@ -287,7 +272,7 @@ struct WatchDiscoverView: View {
 
                             Text(playlist.name)
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(WatchTheme.primaryText)
                                 .lineLimit(1)
                         }
                     }
@@ -314,13 +299,13 @@ struct WatchDiscoverView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(accountStore.accounts.isEmpty ? "请先在 iPhone 同步音乐账号" : "暂无最近播放记录")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(WatchTheme.secondaryText)
                     if accountStore.accounts.isEmpty {
                         Button("账号与同步") {
                             router.openAccounts()
                         }
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(WatchAppleMusicTheme.accent)
+                        .foregroundStyle(WatchTheme.accent)
                     }
                 }
             } else {

@@ -186,7 +186,7 @@ private struct QuickPlayWidgetEntryView: View {
         .containerBackground(for: .widget) {
             if family == .accessoryRectangular {
                 LinearGradient(
-                    colors: [Color.pink.opacity(0.24), Color.black.opacity(0.85)],
+                    colors: [WatchWidgetPalette.slate, Color.black.opacity(0.85)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
@@ -207,7 +207,7 @@ private struct QuickPlayRectangularView: View {
             HStack(spacing: 4) {
                 Image(systemName: "music.note")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.pink)
+                    .foregroundStyle(WatchWidgetPalette.accent)
                 Text("快捷播放")
                     .font(.caption2.weight(.semibold))
                 Spacer()
@@ -227,17 +227,14 @@ private struct QuickPlayRectangularView: View {
             HStack(spacing: 5) {
                 quickTile(
                     destination: .daily,
-                    tint: .pink,
                     badge: nil
                 )
                 quickTile(
                     destination: .fm,
-                    tint: .orange,
                     badge: nil
                 )
                 quickTile(
                     destination: .offline,
-                    tint: .cyan,
                     badge: entry.snapshot.offlineTrackCount > 0 ? "\(entry.snapshot.offlineTrackCount)" : nil
                 )
             }
@@ -246,10 +243,10 @@ private struct QuickPlayRectangularView: View {
 
     private func quickTile(
         destination: WatchQuickPlayDestination,
-        tint: Color,
         badge: String?
     ) -> some View {
-        Link(destination: destination.deepLink) {
+        let tint = destination.tint
+        return Link(destination: destination.deepLink) {
             VStack(spacing: 2) {
                 Image(systemName: destination.systemImage)
                     .font(.system(size: 13, weight: .semibold))
@@ -275,7 +272,7 @@ private struct QuickPlayCircularView: View {
             VStack(spacing: 1) {
                 Image(systemName: entry.destination.systemImage)
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(tint(for: entry.destination))
+                    .foregroundStyle(entry.destination.tint)
                 Text(entry.destination.shortTitle)
                     .font(.system(size: 9, weight: .semibold))
                     .lineLimit(1)
@@ -292,14 +289,6 @@ private struct QuickPlayCircularView: View {
         }
         return entry.destination.defaultSubtitle
     }
-
-    private func tint(for destination: WatchQuickPlayDestination) -> Color {
-        switch destination {
-        case .daily: return .pink
-        case .fm: return .orange
-        case .offline: return .cyan
-        }
-    }
 }
 
 private struct QuickPlayCornerView: View {
@@ -308,7 +297,7 @@ private struct QuickPlayCornerView: View {
     var body: some View {
         Image(systemName: entry.destination.systemImage)
             .font(.title3.weight(.semibold))
-            .foregroundStyle(tint(for: entry.destination))
+            .foregroundStyle(entry.destination.tint)
             .widgetCurvesContent()
             .widgetLabel {
                 if entry.destination == .offline, entry.snapshot.offlineTrackCount > 0 {
@@ -320,12 +309,14 @@ private struct QuickPlayCornerView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(entry.destination.accessibilityLabel)
     }
+}
 
-    private func tint(for destination: WatchQuickPlayDestination) -> Color {
-        switch destination {
-        case .daily: return .pink
-        case .fm: return .orange
-        case .offline: return .cyan
+private extension WatchQuickPlayDestination {
+    var tint: Color {
+        switch self {
+        case .daily: return WatchWidgetPalette.accent
+        case .fm: return WatchWidgetPalette.radio
+        case .offline: return WatchWidgetPalette.offline
         }
     }
 }

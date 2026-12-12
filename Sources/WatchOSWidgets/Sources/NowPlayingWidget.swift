@@ -268,9 +268,9 @@ private struct NowPlayingRectangularView: View {
             HStack(spacing: 8) {
                 Image(systemName: "music.note")
                     .font(.title3.weight(.semibold))
-                    .foregroundStyle(.pink)
+                    .foregroundStyle(WatchWidgetPalette.accent)
                     .frame(width: 28, height: 28)
-                    .background(Color.pink.opacity(0.2), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .background(WatchWidgetPalette.accent.opacity(0.2), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 1) {
@@ -380,7 +380,7 @@ private struct NowPlayingCircularView: View {
                 AccessoryWidgetBackground()
                 Image(systemName: "music.note")
                     .font(.title3.weight(.semibold))
-                    .foregroundStyle(.pink)
+                    .foregroundStyle(WatchWidgetPalette.accent)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Comusic，未在播放")
@@ -446,7 +446,7 @@ private struct NowPlayingCornerView: View {
         } else {
             Image(systemName: "music.note")
                 .font(.title3.weight(.semibold))
-                .foregroundStyle(.pink)
+                .foregroundStyle(WatchWidgetPalette.accent)
                 .widgetCurvesContent()
                 .widgetLabel {
                     Text("Comusic")

@@ -4,10 +4,8 @@ import Foundation
 
 /// One word/phrase block inside a timed lyric line, pre-segmented for smooth
 /// watchOS karaoke highlighting without per-frame NLP work.
-struct WatchLyricWordSegment: Identifiable, Hashable, Sendable {
-    let id: Int
+struct WatchLyricWordSegment: Equatable, Sendable {
     let text: String
-    let characterRange: Range<Int>
     let startTime: TimeInterval
     let endTime: TimeInterval
     let attributes: [LyricTimingTextAttribute]
@@ -27,9 +25,9 @@ final class WatchLyricsController: ObservableObject {
     @Published private(set) var errorMessage: String?
 
     @Published private(set) var highlightedLineID: TimedLyricLine.ID?
-    @Published private(set) var highlightedIndex: Int?
     @Published private(set) var activeLineIDs: Set<TimedLyricLine.ID> = []
-    @Published private(set) var nextTransitionTime: TimeInterval?
+
+    var highlightedIndex: Int? { highlightedLineID.flatMap { lineIndexByID[$0] } }
 
     @Published var showTranslation: Bool {
         didSet { defaults.set(showTranslation, forKey: showTranslationKey) }
@@ -122,9 +120,7 @@ final class WatchLyricsController: ObservableObject {
         wordSegmentCache.removeAll()
         lineIndexByID.removeAll()
         highlightedLineID = nil
-        highlightedIndex = nil
         activeLineIDs = []
-        nextTransitionTime = nil
 
         if let cached = memoryCache[track.id] {
             apply(cached, for: track, playbackTime: playbackTime)
@@ -199,9 +195,7 @@ final class WatchLyricsController: ObservableObject {
         isLoading = false
         errorMessage = nil
         highlightedLineID = nil
-        highlightedIndex = nil
         activeLineIDs = []
-        nextTransitionTime = nil
         wordSegmentCache.removeAll()
         lineIndexByID.removeAll()
     }
@@ -214,23 +208,22 @@ final class WatchLyricsController: ObservableObject {
         lastPlaybackTime = playbackTime
         guard !lines.isEmpty else {
             if highlightedLineID != nil { highlightedLineID = nil }
-            if highlightedIndex != nil { highlightedIndex = nil }
             if !activeLineIDs.isEmpty { activeLineIDs = [] }
-            if nextTransitionTime != nil { nextTransitionTime = nil }
             return
         }
 
         let position = LyricPlaybackTimeline.position(at: playbackTime, in: lines)
         if highlightedLineID != position.highlightedLyricID {
             highlightedLineID = position.highlightedLyricID
-            highlightedIndex = position.highlightedLyricID.flatMap { lineIndexByID[$0] }
         }
         if activeLineIDs != position.activeLyricIDs {
             activeLineIDs = position.activeLyricIDs
         }
-        if nextTransitionTime != position.nextTransitionTime {
-            nextTransitionTime = position.nextTransitionTime
-        }
+    }
+
+    func isBeforeHighlightedLine(_ line: TimedLyricLine) -> Bool {
+        guard let highlightedIndex, let index = lineIndexByID[line.id] else { return false }
+        return index < highlightedIndex
     }
 
     // MARK: - Word-by-Word Reveal & Annotations
@@ -264,12 +257,10 @@ final class WatchLyricsController: ObservableObject {
             guard duration > 0 else { return playbackTime >= segment.startTime ? 1 : 0 }
             return min(max((playbackTime - segment.startTime) / duration, 0), 1)
         }
-        let nonWhitespace = segment.attributes.filter { !$0.isWhitespace }
-        let target = nonWhitespace.isEmpty ? segment.attributes : nonWhitespace
-        let total = target.reduce(0.0) { partial, attribute in
+        let total = segment.attributes.reduce(0.0) { partial, attribute in
             partial + revealProgress(for: attribute, at: playbackTime)
         }
-        return min(max(total / Double(target.count), 0), 1)
+        return min(max(total / Double(segment.attributes.count), 0), 1)
     }
 
     /// Whole-line progress in `0...1` for line-synced (LRC) lines or simplified AOD rendering.
@@ -316,54 +307,33 @@ final class WatchLyricsController: ObservableObject {
     private static func buildWordSegmentCache(for lines: [TimedLyricLine]) -> [TimedLyricLine.ID: [WatchLyricWordSegment]] {
         var cache: [TimedLyricLine.ID: [WatchLyricWordSegment]] = [:]
         cache.reserveCapacity(lines.count)
-        for line in lines {
+        for line in lines where line.isSyllableSynced {
             cache[line.id] = segmentLine(line)
         }
         return cache
     }
 
     private static func segmentLine(_ line: TimedLyricLine) -> [WatchLyricWordSegment] {
-        if line.isSyllableSynced {
-            let attributes = TimedLyricTextBuilder.attributes(from: line.syllables)
-            let joinedText = line.syllables.map(\.text).joined()
-            let characters = Array(joinedText)
-            let ranges = LyricWordSegmenter.blockRanges(in: joinedText)
+        guard line.isSyllableSynced else { return [] }
+        let attributes = TimedLyricTextBuilder.attributes(from: line.syllables)
+        let joinedText = line.syllables.map(\.text).joined()
+        let characters = Array(joinedText)
+        let ranges = LyricWordSegmenter.blockRanges(in: joinedText)
 
-            return ranges.enumerated().compactMap { offset, range in
-                guard range.lowerBound >= 0,
-                      range.upperBound <= characters.count,
-                      range.upperBound <= attributes.count,
-                      range.lowerBound < range.upperBound else { return nil }
-                let segmentAttrs = Array(attributes[range])
-                let text = String(characters[range])
-                let start = segmentAttrs.map(\.startTime).min() ?? line.time
-                let end = segmentAttrs.map(\.endTime).max() ?? start
-                return WatchLyricWordSegment(
-                    id: offset,
-                    text: text,
-                    characterRange: range,
-                    startTime: start,
-                    endTime: end,
-                    attributes: segmentAttrs
-                )
-            }
-        }
-
-        // Line-synced LRC fallback: segment words without per-character timing attributes.
-        let characters = Array(line.text)
-        let ranges = LyricWordSegmenter.blockRanges(in: line.text)
-        let lineEnd = line.time + (line.duration ?? 0)
-        return ranges.enumerated().compactMap { offset, range in
+        return ranges.compactMap { range in
             guard range.lowerBound >= 0,
                   range.upperBound <= characters.count,
+                  range.upperBound <= attributes.count,
                   range.lowerBound < range.upperBound else { return nil }
+            let segmentAttributes = Array(attributes[range])
+            let nonWhitespace = segmentAttributes.filter { !$0.isWhitespace }
+            let start = segmentAttributes.map(\.startTime).min() ?? line.time
+            let end = segmentAttributes.map(\.endTime).max() ?? start
             return WatchLyricWordSegment(
-                id: offset,
                 text: String(characters[range]),
-                characterRange: range,
-                startTime: line.time,
-                endTime: lineEnd,
-                attributes: []
+                startTime: start,
+                endTime: end,
+                attributes: nonWhitespace.isEmpty ? segmentAttributes : nonWhitespace
             )
         }
     }

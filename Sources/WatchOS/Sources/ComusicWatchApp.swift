@@ -46,7 +46,7 @@ struct ComusicWatchApp: App {
                 .environmentObject(accountStore)
                 .environmentObject(companionClient)
                 .environmentObject(router)
-                .tint(WatchAppleMusicTheme.accent)
+                .tint(WatchTheme.accent)
                 .onOpenURL { url in
                     router.handleDeepLink(url, coordinator: coordinator)
                 }

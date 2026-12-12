@@ -11,6 +11,8 @@ import Foundation
     private var anchorDate = Date()
     private var playbackRate: Double = 0
 
+     public init() {}
+
      public mutating func reanchor(
         to position: TimeInterval,
         rate: Double,

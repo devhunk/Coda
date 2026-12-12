@@ -54,7 +54,7 @@ struct WatchOfflineManagementView: View {
                         router.openNowPlaying(subPage: .controls)
                     } label: {
                         Label("播放全部已下载 (\(offlineManager.items.count))", systemImage: "play.fill")
-                            .foregroundStyle(WatchAppleMusicTheme.accent)
+                            .foregroundStyle(WatchTheme.accent)
                     }
                     .accessibilityLabel("播放全部 \(offlineManager.items.count) 首离线歌曲")
                 }
@@ -75,6 +75,7 @@ struct WatchOfflineManagementView: View {
                 }
             }
         }
+        .watchLibraryBackground()
         .navigationTitle("已下载")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -118,17 +119,17 @@ struct WatchOfflineManagementView: View {
                     Spacer()
                     Text(WatchFormatters.byteCount(offlineManager.usedBytes))
                         .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(WatchAppleMusicTheme.accent)
+                        .foregroundStyle(WatchTheme.accent)
                 }
 
                 if let quotaFraction {
                     ProgressView(value: quotaFraction)
-                        .tint(WatchAppleMusicTheme.accent)
+                        .tint(WatchTheme.accent)
                 }
 
                 Text("共 \(offlineManager.items.count) 首 · 上限 \(offlineManager.config.storageLimit.displayName)")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WatchTheme.secondaryText)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("离线存储已用 \(WatchFormatters.byteCount(offlineManager.usedBytes))，共 \(offlineManager.items.count) 首，配额上限 \(offlineManager.config.storageLimit.displayName)")
@@ -164,10 +165,10 @@ struct WatchOfflineManagementView: View {
                         Spacer()
                         Text("\(Int((progress * 100).rounded()))%")
                             .font(.caption2.monospacedDigit())
-                            .foregroundStyle(WatchAppleMusicTheme.accent)
+                            .foregroundStyle(WatchTheme.accent)
                     }
                     ProgressView(value: progress)
-                        .tint(WatchAppleMusicTheme.accent)
+                        .tint(WatchTheme.accent)
                 }
                 .accessibilityElement(children: .combine)
             }
@@ -184,7 +185,7 @@ struct WatchOfflineManagementView: View {
                             .lineLimit(1)
                         Text("\(group.trackCount) 首 · \(WatchFormatters.byteCount(group.totalBytes))")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(WatchTheme.secondaryText)
                     }
                     Spacer()
                     Button(role: .destructive) {
@@ -207,7 +208,7 @@ struct WatchOfflineManagementView: View {
             if offlineManager.items.isEmpty {
                 Text("还没有离线歌曲。在歌单详情或长按歌曲选择「下载到手表」，或在 iPhone 设置中同步。")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WatchTheme.secondaryText)
             } else {
                 ForEach(Array(offlineManager.items.enumerated()), id: \.element.id) { index, item in
                     Button {
@@ -256,7 +257,7 @@ struct WatchAccountsSyncView: View {
                     Spacer()
                     Text(companionClient.isReachable ? "已连接" : (companionClient.isActivated ? "待机" : "未激活"))
                         .font(.caption2)
-                        .foregroundStyle(companionClient.isReachable ? .green : .secondary)
+                        .foregroundStyle(companionClient.isReachable ? WatchTheme.connected : WatchTheme.secondaryText)
                 }
                 .accessibilityElement(children: .combine)
 
@@ -297,7 +298,7 @@ struct WatchAccountsSyncView: View {
                 if let error = companionClient.lastAccountSyncError ?? accountStore.statusMessage {
                     Text(error)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(WatchTheme.secondaryText)
                 }
             }
 
@@ -310,13 +311,13 @@ struct WatchAccountsSyncView: View {
                                 .font(.subheadline.weight(.semibold))
                             Text(account?.nickname ?? "未登录")
                                 .font(.caption2)
-                                .foregroundStyle(account != nil ? WatchAppleMusicTheme.accent : .secondary)
+                                .foregroundStyle(account != nil ? WatchTheme.accent : WatchTheme.secondaryText)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 2)
                         Image(systemName: account != nil ? "checkmark.circle.fill" : "circle")
                             .font(.caption)
-                            .foregroundStyle(account != nil ? .green : .secondary.opacity(0.5))
+                            .foregroundStyle(account != nil ? WatchTheme.connected : WatchTheme.secondaryText.opacity(0.50))
                             .accessibilityHidden(true)
                     }
                     .accessibilityElement(children: .ignore)
@@ -339,9 +340,10 @@ struct WatchAccountsSyncView: View {
             if let removalError {
                 Text(removalError)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WatchTheme.secondaryText)
             }
         }
+        .watchLibraryBackground()
         .navigationTitle("账号与同步")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

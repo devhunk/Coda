@@ -10,6 +10,13 @@ enum ComusicWatchWidgetKind {
     static let quickPlay = "com.iodevo.comusic.watch.quickplay"
 }
 
+enum WatchWidgetPalette {
+    static let accent = Color(red: 0.83, green: 0.73, blue: 0.58)
+    static let radio = Color(red: 0.81, green: 0.66, blue: 0.60)
+    static let offline = Color(red: 0.64, green: 0.80, blue: 0.69)
+    static let slate = Color(red: 0.18, green: 0.22, blue: 0.24)
+}
+
 enum ComusicWatchDeepLink {
     static let nowPlaying = URL(string: "comusicwatch://nowplaying")!
     static let daily = URL(string: "comusicwatch://daily")!
@@ -51,7 +58,7 @@ extension WatchNowPlayingSnapshot {
 
     var accentColor: Color {
         guard let rgb = artworkRGB, rgb.count >= 3 else {
-            return .pink
+            return WatchWidgetPalette.accent
         }
         return Color(
             red: min(max(rgb[0], 0.25), 1.0),

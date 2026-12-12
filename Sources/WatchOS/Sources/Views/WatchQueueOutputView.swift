@@ -28,7 +28,6 @@ struct WatchQueueOutputView: View {
                 artworkURL: coordinator.currentTrack?.album.picUrl,
                 cgImage: coordinator.artworkImage,
                 artworkRGB: coordinator.artworkRGB,
-                isPlaying: coordinator.isPlaying,
                 dimmed: true
             )
 
@@ -43,7 +42,7 @@ struct WatchQueueOutputView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: boundaryHapticTrigger)
     }
 
-    // MARK: - Apple Music "待播清单" Top Shuffle & Repeat Pills
+    // MARK: - Shuffle and Repeat
 
     private var playingNextHeaderSection: some View {
         Section("待播清单") {
@@ -58,11 +57,11 @@ struct WatchQueueOutputView: View {
                         Text("随机")
                             .font(.caption.weight(.semibold))
                     }
-                    .foregroundStyle(coordinator.isShuffleEnabled ? .white : .white.opacity(0.86))
+                    .foregroundStyle(coordinator.isShuffleEnabled ? WatchTheme.accentInk : WatchTheme.primaryText)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
                     .background(
-                        coordinator.isShuffleEnabled ? WatchAppleMusicTheme.accent : WatchAppleMusicTheme.secondarySurface,
+                        coordinator.isShuffleEnabled ? WatchTheme.accent : WatchTheme.secondarySurface,
                         in: Capsule()
                     )
                 }
@@ -82,11 +81,11 @@ struct WatchQueueOutputView: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                     }
-                    .foregroundStyle(coordinator.repeatMode != .off ? .white : .white.opacity(0.86))
+                    .foregroundStyle(coordinator.repeatMode != .off ? WatchTheme.accentInk : WatchTheme.primaryText)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
                     .background(
-                        coordinator.repeatMode != .off ? WatchAppleMusicTheme.accent : WatchAppleMusicTheme.secondarySurface,
+                        coordinator.repeatMode != .off ? WatchTheme.accent : WatchTheme.secondarySurface,
                         in: Capsule()
                     )
                 }
@@ -162,14 +161,14 @@ struct WatchQueueOutputView: View {
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: audioRouteMonitor.currentOutputSymbol)
-                        .foregroundStyle(WatchAppleMusicTheme.accent)
+                        .foregroundStyle(WatchTheme.accent)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("AirPlay / AirPods")
                             .font(.caption.weight(.semibold))
                         Text(audioRouteMonitor.currentOutputName)
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(WatchTheme.secondaryText)
                             .lineLimit(1)
                     }
                     Spacer()
@@ -184,7 +183,7 @@ struct WatchQueueOutputView: View {
             if let feedback = audioRouteMonitor.pickerFeedback {
                 Text(feedback)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WatchTheme.secondaryText)
             }
 
             if coordinator.route == .remoteIPhone {
@@ -195,7 +194,7 @@ struct WatchQueueOutputView: View {
                         Spacer()
                         Text("\(Int((coordinator.remoteVolume * 100).rounded()))%")
                             .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(WatchTheme.secondaryText)
                     }
                     Slider(
                         value: Binding(
@@ -205,7 +204,7 @@ struct WatchQueueOutputView: View {
                         in: 0...1,
                         step: 0.05
                     )
-                    .tint(WatchAppleMusicTheme.accent)
+                    .tint(WatchTheme.accent)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("iPhone 音量")
@@ -228,11 +227,11 @@ struct WatchQueueOutputView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            .foregroundStyle(selected ? .white : .white.opacity(0.65))
+            .foregroundStyle(selected ? WatchTheme.accentInk : WatchTheme.secondaryText)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
             .background(
-                selected ? WatchAppleMusicTheme.accent : WatchAppleMusicTheme.secondarySurface,
+                selected ? WatchTheme.accent : WatchTheme.secondarySurface,
                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
         }
@@ -250,7 +249,7 @@ struct WatchQueueOutputView: View {
             if coordinator.queue.isEmpty {
                 Text("队列为空")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WatchTheme.secondaryText)
             } else {
                 ForEach(Array(coordinator.queue.enumerated()), id: \.offset) { index, track in
                     Button {
