@@ -72,7 +72,7 @@ jobs:
           TAG="v${VERSION}-build.${{ github.run_number }}"
           ASSET="Coda-${VERSION}-build.${{ github.run_number }}-iOS-unsigned.ipa"
           mkdir -p "$CODA_CI_ARTIFACT_DIR"
-          cp "dist/Coda.ipa" "$CODA_CI_ARTIFACT_DIR/$ASSET"
+          cp "dist/Comusic-unsigned.ipa" "$CODA_CI_ARTIFACT_DIR/$ASSET"
           (cd "$CODA_CI_ARTIFACT_DIR" && shasum -a 256 "$ASSET" > SHA256SUMS.txt)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
